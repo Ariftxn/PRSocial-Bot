@@ -20,7 +20,10 @@ jobs:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
-            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > prsocial.jks
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > prsocial.jks
+            ls -lh prsocial.jks
+          else
+            echo "Secret SIGNING_KEYSTORE_BASE64 kosong, lanjut dengan debug keystore"
           fi
 
       - name: Set up JDK 17
@@ -41,7 +44,9 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Rename APK for Public Release
-        run: cp app/build/outputs/apk/debug/app-debug.apk PRSocial-Bot-${{ github.ref_name || 'latest' }}.apk
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME:-latest}"
+          cp app/build/outputs/apk/debug/app-debug.apk "PRSocial-Bot-${TAG_NAME}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
