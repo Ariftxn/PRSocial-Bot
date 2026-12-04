@@ -1,5 +1,6 @@
 (function () {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const randomDelay = (minMs, maxMs) => sleep(Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs);
 
     function findButton(patterns) {
         const nodes = document.querySelectorAll('button, div[role="button"], span[role="button"]');
@@ -14,8 +15,8 @@
     }
 
     window.executeInstagramFollow = async function () {
-        for (let i = 0; i < 12; i++) {
-            await sleep(850);
+        for (let i = 0; i < 14; i++) {
+            await sleep(950);
 
             const already = findButton([/^Following$/i, /^Requested$/i, /^Mengikuti$/i, /^Diminta$/i]);
             if (already) {
@@ -25,8 +26,9 @@
 
             const followBtn = findButton([/^Follow$/i, /^Ikuti$/i]);
             if (followBtn) {
+                await randomDelay(1200, 2200);
                 followBtn.click();
-                await sleep(2300);
+                await randomDelay(2500, 3500);
                 AndroidBridge.onFollowDone(true);
                 return;
             }

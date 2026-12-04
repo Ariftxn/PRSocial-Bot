@@ -7,6 +7,7 @@
     window.__waitingIg = false;
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const randomDelay = (minMs, maxMs) => sleep(Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs);
 
     function findClickable(patterns) {
         const nodes = document.querySelectorAll('button, a, div[role="button"], span[role="button"]');
@@ -40,7 +41,7 @@
 
     async function runLoop() {
         while (window.__botRunning) {
-            await sleep(1000);
+            await sleep(1200);
             if (!window.__botRunning) break;
             if (window.__waitingIg) continue;
 
@@ -51,27 +52,29 @@
                 AndroidBridge.logStatus("Slot penuh -> Tugas berikutnya");
                 const nextBtn = findClickable([/Tugas berikutnya/i, /Next task/i]);
                 if (nextBtn) nextBtn.click();
-                await sleep(1500);
+                await randomDelay(1800, 2600);
                 continue;
             }
 
-            // 2. Server pemeriksaan sibuk -> tunggu 3 detik -> klik 'Periksa lagi'
+            // 2. Server pemeriksaan sibuk -> tunggu 3.5 detik -> klik 'Periksa lagi'
             if (/sistem pemeriksaan sedang sibuk|coba beberapa saat lagi/i.test(bodyText)) {
-                AndroidBridge.logStatus("Server sibuk -> tunggu 3d & Periksa lagi");
-                await sleep(3000);
+                AndroidBridge.logStatus("Server sibuk -> tunggu & Periksa lagi");
+                await randomDelay(3200, 4200);
                 const retryBtn = findClickable([/Periksa lagi/i, /Check again/i]);
                 if (retryBtn) retryBtn.click();
-                await sleep(2500);
+                await randomDelay(2500, 3500);
                 continue;
             }
 
-            // 3. Tugas terverifikasi -> klik 'Tugas berikutnya'
+            // 3. Tugas terverifikasi -> jeda aman 5-9 detik sebelum 'Tugas berikutnya'
             const doneNext = findClickable([/Tugas berikutnya/i, /Next task/i]);
             if (doneNext) {
                 AndroidBridge.incrementCompleted();
-                AndroidBridge.logStatus("Tugas selesai -> Tugas berikutnya");
+                AndroidBridge.logStatus("Selesai! Jeda aman 6d sebelum lanjut...");
+                await randomDelay(5000, 8500);
+                if (!window.__botRunning) break;
                 doneNext.click();
-                await sleep(1500);
+                await randomDelay(1800, 2600);
                 continue;
             }
 
@@ -80,8 +83,9 @@
             if (verifyBtn && window.__igCompleted) {
                 window.__igCompleted = false;
                 AndroidBridge.logStatus("Klik 'Periksa follow saya'...");
+                await randomDelay(1200, 2000);
                 verifyBtn.click();
-                await sleep(3000);
+                await randomDelay(3000, 4000);
                 continue;
             }
 
@@ -101,7 +105,7 @@
             if (startBtn) {
                 AndroidBridge.logStatus("Klik 'Mulai'...");
                 startBtn.click();
-                await sleep(1500);
+                await randomDelay(1600, 2400);
                 continue;
             }
 
@@ -111,7 +115,7 @@
             if (taskRow) {
                 AndroidBridge.logStatus("Memilih tugas Instagram...");
                 taskRow.click();
-                await sleep(1500);
+                await randomDelay(1600, 2400);
             }
         }
     }
