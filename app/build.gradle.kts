@@ -11,15 +11,36 @@ android {
         applicationId = "com.prsocial.bot"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksFile = rootProject.file("prsocial.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("KEYSTORE_PASS") ?: "prsocial123"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "prsocial_key"
+                keyPassword = System.getenv("KEY_PASS") ?: "prsocial123"
+            }
+        }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            if (rootProject.file("prsocial.jks").exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (rootProject.file("prsocial.jks").exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -30,8 +51,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.12.0")
-    implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("com.google.android.material:material:1.11.0")
-    implementation("androidx.webkit:webkit:1.10.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
 }
