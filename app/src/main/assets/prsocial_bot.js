@@ -5,9 +5,10 @@
     window.__botRunning = false;
     window.__igCompleted = false;
     window.__waitingIg = false;
+    window.__filtersApplied = false;
+    window.__botConfig = { platform: 'Instagram', taskType: 'Follow', sortBy: 'Bayaran tertinggi' };
 
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const randomDelay = (minMs, maxMs) => sleep(Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs);
 
     function isVisible(el) {
         if (!el) return false;
@@ -18,10 +19,7 @@
     }
 
     function normalizeText(el) {
-        return (el.innerText || el.textContent || '')
-            .replace(/[\u00A0\u202F]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
+        return (el.innerText || el.textContent || '').replace(/[\u00A0\u202F]/g, ' ').replace(/\s+/g, ' ').trim();
     }
 
     function findClickable(patterns) {
@@ -31,10 +29,8 @@
             for (const el of nodes) {
                 if (!isVisible(el)) continue;
                 const txt = normalizeText(el);
-                if (!txt || txt.length > 60) continue;
-                if (rx.test(txt)) {
-                    return el.closest('button, a, [role="button"]') || el;
-                }
+                if (!txt || txt.length > 65) continue;
+                if (rx.test(txt)) return el.closest('button, a, [role="button"]') || el;
             }
         }
         return null;
@@ -51,14 +47,20 @@
         el.click();
     }
 
+    window.setBotConfig = function (cfg) {
+        if (cfg) {
+            window.__botConfig = Object.assign(window.__botConfig, cfg);
+            window.__filtersApplied = false;
+        }
+    };
+
     window.setBotState = function (running) {
         window.__botRunning = running;
         window.__waitingIg = false;
         if (running) {
-            AndroidBridge.logStatus("Bot dimulai...");
-            if (!window.__loopActive) {
-                runLoop();
-            }
+            window.__filtersApplied = false;
+            AndroidBridge.logStatus("Menerapkan filter & mulai cepat...");
+            if (!window.__loopActive) runLoop();
         } else {
             AndroidBridge.logStatus("Bot dihentikan.");
         }
@@ -67,62 +69,97 @@
     window.onInstagramFinished = function (success) {
         window.__waitingIg = false;
         window.__igCompleted = success;
-        AndroidBridge.logStatus(success ? "Follow IG selesai, memverifikasi..." : "Akun IG dilewati.");
+        AndroidBridge.logStatus(success ? "Follow IG selesai, verifikasi..." : "Akun IG dilewati.");
     };
+
+    async function applyUserFilters() {
+        if (window.__filtersApplied) return;
+        const cfg = window.__botConfig;
+
+        const platformChip = Array.from(document.querySelectorAll('button, div, span'))
+            .find((el) => isVisible(el) && new RegExp(`^${cfg.platform}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
+        if (platformChip) {
+            smartClick(platformChip.closest('button, [role="button"], div') || platformChip);
+            await sleep(700);
+        }
+
+        const jenisTrigger = Array.from(document.querySelectorAll('button, div'))
+            .find((el) => isVisible(el) && /^Jenis\b/i.test(normalizeText(el)));
+        if (jenisTrigger) {
+            smartClick(jenisTrigger);
+            await sleep(650);
+            const targetType = Array.from(document.querySelectorAll('button, div, span'))
+                .find((el) => isVisible(el) && new RegExp(`^${cfg.taskType}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
+            if (targetType) {
+                smartClick(targetType.closest('button, [role="button"], div') || targetType);
+                await sleep(650);
+            }
+        }
+
+        const sortTrigger = Array.from(document.querySelectorAll('button, div'))
+            .find((el) => isVisible(el) && /^Urutkan\b/i.test(normalizeText(el)));
+        if (sortTrigger) {
+            smartClick(sortTrigger);
+            await sleep(650);
+            const targetSort = Array.from(document.querySelectorAll('button, div, span'))
+                .find((el) => isVisible(el) && new RegExp(`^${cfg.sortBy}$`, 'i').test(normalizeText(el)));
+            if (targetSort) {
+                smartClick(targetSort.closest('button, [role="button"], div') || targetSort);
+                await sleep(650);
+            }
+        }
+
+        window.__filtersApplied = true;
+    }
 
     async function runLoop() {
         window.__loopActive = true;
         try {
+            await applyUserFilters();
+
             while (window.__botRunning) {
-                await sleep(1100);
+                await sleep(750);
                 if (!window.__botRunning) break;
                 if (window.__waitingIg) continue;
 
                 const bodyText = document.body.innerText || '';
 
-                // 1. Slot habis -> klik 'Tugas berikutnya'
                 if (/semua slot sudah terisi|slot terakhir baru saja/i.test(bodyText)) {
                     AndroidBridge.logStatus("Slot penuh -> Tugas berikutnya");
                     const nextBtn = findClickable([/Tugas berikutnya/i, /Next task/i]);
                     if (nextBtn) smartClick(nextBtn);
-                    await randomDelay(1800, 2600);
+                    await sleep(900);
                     continue;
                 }
 
-                // 2. Server pemeriksaan sibuk -> tunggu -> klik 'Periksa lagi'
                 if (/sistem pemeriksaan sedang sibuk|coba beberapa saat lagi/i.test(bodyText)) {
-                    AndroidBridge.logStatus("Server sibuk -> tunggu & Periksa lagi");
-                    await randomDelay(3200, 4200);
+                    AndroidBridge.logStatus("Server sibuk -> Periksa lagi");
+                    await sleep(2200);
                     const retryBtn = findClickable([/Periksa lagi/i, /Check again/i]);
                     if (retryBtn) smartClick(retryBtn);
-                    await randomDelay(2500, 3500);
+                    await sleep(1200);
                     continue;
                 }
 
-                // 3. Tugas terverifikasi -> jeda aman 5-8.5 detik sebelum 'Tugas berikutnya'
                 const doneNext = findClickable([/Tugas berikutnya/i, /Next task/i]);
                 if (doneNext) {
                     AndroidBridge.incrementCompleted();
-                    AndroidBridge.logStatus("Selesai! Jeda aman sebelum tugas berikutnya...");
-                    await randomDelay(5000, 8500);
                     if (!window.__botRunning) break;
+                    AndroidBridge.logStatus("Selesai -> Lanjut tugas berikutnya");
                     smartClick(doneNext);
-                    await randomDelay(1800, 2600);
+                    await sleep(900);
                     continue;
                 }
 
-                // 4. Klik 'Periksa follow saya' setelah kembali dari Instagram
                 const verifyBtn = findClickable([/Periksa follow saya/i, /Periksa follower saya/i]);
                 if (verifyBtn && window.__igCompleted) {
                     window.__igCompleted = false;
                     AndroidBridge.logStatus("Klik 'Periksa follow saya'...");
-                    await randomDelay(1200, 2000);
                     smartClick(verifyBtn);
-                    await randomDelay(3000, 4000);
+                    await sleep(1500);
                     continue;
                 }
 
-                // 5. Buka profil Instagram via WebView kedua
                 const igLink = Array.from(document.querySelectorAll('a[href*="instagram.com/"]'))
                     .find((a) => isVisible(a) && !a.href.includes('pr.social'));
                 if (igLink && verifyBtn) {
@@ -133,22 +170,20 @@
                     continue;
                 }
 
-                // 6. Klik tombol 'Mulai' maupun 'Mulai · $0.0019'
                 const startBtn = findClickable([/^Mulai(\b|\s|·|$)/i, /^Start(\b|\s|·|$)/i]);
                 if (startBtn) {
                     AndroidBridge.logStatus("Klik 'Mulai'...");
                     smartClick(startBtn);
-                    await randomDelay(1600, 2400);
+                    await sleep(950);
                     continue;
                 }
 
-                // 7. Pilih baris tugas 'Ikuti di Instagram' jika modal belum terbuka
                 const taskRow = Array.from(document.querySelectorAll('div, button, a, span'))
                     .find((el) => isVisible(el) && /^Ikuti di Instagram$/i.test(normalizeText(el)));
                 if (taskRow) {
-                    AndroidBridge.logStatus("Memilih tugas Instagram...");
+                    AndroidBridge.logStatus("Memilih tugas...");
                     smartClick(taskRow.closest('div[class*="cursor"], button, a, [role="button"]') || taskRow);
-                    await randomDelay(1600, 2400);
+                    await sleep(900);
                 }
             }
         } finally {
