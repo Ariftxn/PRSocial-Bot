@@ -11,6 +11,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -167,95 +168,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "PR.SOCIAL Bot v1.1.0 — Multi-Platform"
+            text = "PR.SOCIAL Bot v1.1.1 — Multi-Platform"
             setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
         })
 
         container.addView(TextView(this).apply {
-            text = "Login akun di tab IG, TIKTOK, dan X terlebih dahulu sebelum memulai otomatisasi."
+            text = "Atur filter seperti di web PR.SOCIAL, lalu login akun di tab IG, TIKTOK, atau X."
             setTextColor(Color.parseColor("#A1A1AA"))
             textSize = 12.5f
-            setPadding(0, 4, 0, 14)
+            setPadding(0, 4, 0, 12)
         })
 
-        container.addView(createSectionLabel("1. Pilih Platform Target"))
-        val platformGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            background = createCardDrawable("#1E1E24")
-            setPadding(16, 14, 16, 14)
-        }
-        val rbIg = createRadio("Instagram", selectedPlatform == "Instagram").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val rbTt = createRadio("TikTok", selectedPlatform == "TikTok").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val rbX = createRadio("X", selectedPlatform == "X").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
-        }
-        platformGroup.addView(rbIg)
-        platformGroup.addView(rbTt)
-        platformGroup.addView(rbX)
-        platformGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedPlatform = when (checkedId) {
-                rbTt.id -> "TikTok"
-                rbX.id -> "X"
-                else -> "Instagram"
-            }
+        // 1. Dropdown Platform
+        container.addView(createSectionLabel("1. Platform Target"))
+        val platforms = listOf("Instagram", "TikTok", "X", "Semua platform")
+        container.addView(createDropdownSpinner(platforms, selectedPlatform) { chosen ->
+            selectedPlatform = chosen
             savePrefs()
-        }
-        container.addView(platformGroup)
+        })
 
-        container.addView(createSectionLabel("2. Jenis Tugas (Follow / Like)"))
-        val typeGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            background = createCardDrawable("#1E1E24")
-            setPadding(16, 14, 16, 14)
-        }
-        val rbFollow = createRadio("Follow", selectedTaskType == "Follow").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val rbLike = createRadio("Like (Suka)", selectedTaskType == "Like").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val rbAllType = createRadio("Semua", selectedTaskType == "Semua jenis").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f)
-        }
-        typeGroup.addView(rbFollow)
-        typeGroup.addView(rbLike)
-        typeGroup.addView(rbAllType)
-        typeGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedTaskType = when (checkedId) {
-                rbLike.id -> "Like"
-                rbAllType.id -> "Semua jenis"
-                else -> "Follow"
-            }
+        // 2. Dropdown Jenis Tugas
+        container.addView(createSectionLabel("2. Jenis Tugas"))
+        val taskTypes = listOf("Follow", "Like", "Semua jenis")
+        container.addView(createDropdownSpinner(taskTypes, selectedTaskType) { chosen ->
+            selectedTaskType = chosen
             savePrefs()
-        }
-        container.addView(typeGroup)
+        })
 
-        container.addView(createSectionLabel("3. Urutan Pengambilan Tugas"))
-        val sortGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            background = createCardDrawable("#1E1E24")
-            setPadding(16, 14, 16, 14)
-        }
-        val rbHighest = createRadio("Bayaran tertinggi", selectedSortBy == "Bayaran tertinggi").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val rbNewest = createRadio("Terbaru", selectedSortBy == "Terbaru").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        sortGroup.addView(rbHighest)
-        sortGroup.addView(rbNewest)
-        sortGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedSortBy = if (checkedId == rbHighest.id) "Bayaran tertinggi" else "Terbaru"
+        // 3. Dropdown Urutan Tugas
+        container.addView(createSectionLabel("3. Urutkan Menurut"))
+        val sortOptions = listOf("Bayaran tertinggi", "Terbaru")
+        container.addView(createDropdownSpinner(sortOptions, selectedSortBy) { chosen ->
+            selectedSortBy = chosen
             savePrefs()
-        }
-        container.addView(sortGroup)
+        })
 
+        // 4. Batas Maksimal Tugas per Hari
         container.addView(createSectionLabel("4. Batas Maksimal Tugas per Hari (Max Daily Limit)"))
         val limitCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -325,6 +275,41 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
+    private fun createDropdownSpinner(items: List<String>, currentVal: String, onSelect: (String) -> Unit): Spinner {
+        val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.setTextColor(Color.WHITE)
+                v.textSize = 14f
+                v.setPadding(24, 22, 24, 22)
+                return v
+            }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = super.getDropDownView(position, convertView, parent) as TextView
+                v.setBackgroundColor(Color.parseColor("#27272A"))
+                v.setTextColor(Color.WHITE)
+                v.textSize = 14f
+                v.setPadding(28, 26, 28, 26)
+                return v
+            }
+        }
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+
+        return Spinner(this).apply {
+            this.adapter = adapter
+            background = createCardDrawable("#1E1E24")
+            val idx = items.indexOf(currentVal)
+            if (idx >= 0) setSelection(idx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    onSelect(items[pos])
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+    }
+
     private fun updateWarningBanner(limit: Int) {
         if (limit > 200) {
             warningBox.background = createCardDrawable("#451A1A")
@@ -347,13 +332,6 @@ class MainActivity : AppCompatActivity() {
         textSize = 14f
         setTypeface(null, Typeface.BOLD)
         setPadding(4, 16, 4, 8)
-    }
-
-    private fun createRadio(label: String, checked: Boolean): RadioButton = RadioButton(this).apply {
-        text = label
-        isChecked = checked
-        setTextColor(Color.WHITE)
-        textSize = 12.5f
     }
 
     private fun createCardDrawable(hexColor: String): GradientDrawable = GradientDrawable().apply {
@@ -384,7 +362,7 @@ class MainActivity : AppCompatActivity() {
         tabHomeBtn.setBackgroundColor(Color.parseColor(if (index == 0) "#2563EB" else "#3F3F46"))
         tabPrBtn.setBackgroundColor(Color.parseColor(if (index == 1) "#F97316" else "#3F3F46"))
         tabIgBtn.setBackgroundColor(Color.parseColor(if (index == 2) "#E1306C" else "#3F3F46"))
-        tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#00F2FE" else "#3F3F46"))
+        tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#06B6D4" else "#3F3F46"))
         tabXBtn.setBackgroundColor(Color.parseColor(if (index == 4) "#0EA5E9" else "#3F3F46"))
     }
 
@@ -444,11 +422,9 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = if (type != "pr") {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            } else {
-                settings.userAgentString.replace("; wv", "")
-            }
+            setSupportMultipleWindows(false)
+            // User-Agent Chrome Android murni tanpa tanda 'wv' agar Google Sign-In di X/TikTok tidak diblokir
+            userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
         }
         addJavascriptInterface(BotJsBridge(), "AndroidBridge")
         webViewClient = object : WebViewClient() {
