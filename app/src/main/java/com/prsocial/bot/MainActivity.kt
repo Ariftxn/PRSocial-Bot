@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Message
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -43,6 +44,10 @@ class MainActivity : AppCompatActivity() {
     private var isRunning = false
     private var pendingPlatform = ""
     private var pendingActionType = "follow"
+
+    private var igLoaded = false
+    private var ttLoaded = false
+    private var xLoaded = false
 
     private var selectedPlatform = "Instagram"
     private var selectedTaskType = "Follow"
@@ -109,7 +114,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusText = TextView(this).apply {
-            text = "Status: Siap (Login IG, TikTok & X di tab atas)"
+            text = "Status: Siap (Mode Hemat RAM Aktif)"
             setTextColor(Color.parseColor("#E4E4E7"))
             textSize = 12f
         }
@@ -154,10 +159,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomBar)
         setContentView(root)
 
+        // Muat PR.SOCIAL saja di awal agar RAM ringan dan tidak lag
         webPrSocial.loadUrl("https://pr.social/tasks")
-        webInstagram.loadUrl("https://www.instagram.com/accounts/login/")
-        webTikTok.loadUrl("https://www.tiktok.com/login")
-        webX.loadUrl("https://x.com/i/flow/login")
     }
 
     private fun buildHomeDashboard(): ScrollView {
@@ -168,20 +171,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "PR.SOCIAL Bot v1.1.1 — Multi-Platform"
+            text = "PR.SOCIAL Bot v1.1.2 — Multi-Platform"
             setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
         })
 
         container.addView(TextView(this).apply {
-            text = "Atur filter seperti di web PR.SOCIAL, lalu login akun di tab IG, TIKTOK, atau X."
+            text = "Atur filter seperti di web PR.SOCIAL, lalu ketuk tab IG / TIKTOK / X untuk login."
             setTextColor(Color.parseColor("#A1A1AA"))
             textSize = 12.5f
             setPadding(0, 4, 0, 12)
         })
 
-        // 1. Dropdown Platform
         container.addView(createSectionLabel("1. Platform Target"))
         val platforms = listOf("Instagram", "TikTok", "X", "Semua platform")
         container.addView(createDropdownSpinner(platforms, selectedPlatform) { chosen ->
@@ -189,7 +191,6 @@ class MainActivity : AppCompatActivity() {
             savePrefs()
         })
 
-        // 2. Dropdown Jenis Tugas
         container.addView(createSectionLabel("2. Jenis Tugas"))
         val taskTypes = listOf("Follow", "Like", "Semua jenis")
         container.addView(createDropdownSpinner(taskTypes, selectedTaskType) { chosen ->
@@ -197,7 +198,6 @@ class MainActivity : AppCompatActivity() {
             savePrefs()
         })
 
-        // 3. Dropdown Urutan Tugas
         container.addView(createSectionLabel("3. Urutkan Menurut"))
         val sortOptions = listOf("Bayaran tertinggi", "Terbaru")
         container.addView(createDropdownSpinner(sortOptions, selectedSortBy) { chosen ->
@@ -205,7 +205,6 @@ class MainActivity : AppCompatActivity() {
             savePrefs()
         })
 
-        // 4. Batas Maksimal Tugas per Hari
         container.addView(createSectionLabel("4. Batas Maksimal Tugas per Hari (Max Daily Limit)"))
         val limitCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -364,6 +363,18 @@ class MainActivity : AppCompatActivity() {
         tabIgBtn.setBackgroundColor(Color.parseColor(if (index == 2) "#E1306C" else "#3F3F46"))
         tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#06B6D4" else "#3F3F46"))
         tabXBtn.setBackgroundColor(Color.parseColor(if (index == 4) "#0EA5E9" else "#3F3F46"))
+
+        // Lazy-load halaman login hanya saat tab diketuk user
+        if (index == 2 && !igLoaded) {
+            igLoaded = true
+            webInstagram.loadUrl("https://www.instagram.com/accounts/login/")
+        } else if (index == 3 && !ttLoaded) {
+            ttLoaded = true
+            webTikTok.loadUrl("https://www.tiktok.com/login")
+        } else if (index == 4 && !xLoaded) {
+            xLoaded = true
+            webX.loadUrl("https://x.com/i/flow/login")
+        }
     }
 
     private fun pushConfigToWebView() {
@@ -415,18 +426,43 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(type: String): WebView = WebView(this).apply {
+        setLayerType(View.LAYER_TYPE_HARDWARE, null)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            setSupportMultipleWindows(false)
-            // User-Agent Chrome Android murni tanpa tanda 'wv' agar Google Sign-In di X/TikTok tidak diblokir
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
             userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
         }
         addJavascriptInterface(BotJsBridge(), "AndroidBridge")
+        webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                // Tangani popup Google OAuth di dalam WebView aktif agar tidak freeze/white screen
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tempWeb = WebView(this@MainActivity).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.userAgentString = view.settings.userAgentString
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                            val u = req.url.toString()
+                            if (u.startsWith("http")) {
+                                view.loadUrl(u)
+                            }
+                            return true
+                        }
+                    }
+                }
+                transport.webView = tempWeb
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
@@ -500,14 +536,17 @@ class MainActivity : AppCompatActivity() {
                 pendingActionType = actionType
                 when (platform) {
                     "instagram" -> {
+                        igLoaded = true
                         switchTab(2)
                         webInstagram.loadUrl(url)
                     }
                     "tiktok" -> {
+                        ttLoaded = true
                         switchTab(3)
                         webTikTok.loadUrl(url)
                     }
                     "x" -> {
+                        xLoaded = true
                         switchTab(4)
                         webX.loadUrl(url)
                     }

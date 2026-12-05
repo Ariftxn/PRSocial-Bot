@@ -59,7 +59,7 @@
         window.__waitingSocial = false;
         if (running) {
             window.__filtersApplied = false;
-            AndroidBridge.logStatus("Menerapkan filter & mulai...");
+            AndroidBridge.logStatus("Menerapkan filter platform & jenis...");
             if (!window.__loopActive) runLoop();
         } else {
             AndroidBridge.logStatus("Bot dihentikan.");
@@ -69,34 +69,49 @@
     window.onSocialFinished = function (success) {
         window.__waitingSocial = false;
         window.__socialCompleted = success;
-        AndroidBridge.logStatus(success ? "Aksi selesai, memverifikasi..." : "Tugas dilewati.");
+        AndroidBridge.logStatus(success ? "Aksi selesai, klik Periksa..." : "Tugas dilewati.");
     };
 
     async function applyUserFilters() {
         if (window.__filtersApplied) return;
         const cfg = window.__botConfig;
 
-        const platformChip = Array.from(document.querySelectorAll('button, div, span'))
-            .find((el) => isVisible(el) && new RegExp(`^${cfg.platform}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
-        if (platformChip) {
-            smartClick(platformChip.closest('button, [role="button"], div') || platformChip);
-            await sleep(700);
+        // 1. Pilih Platform (cek langsung di bar atas, jika tidak ada klik tombol +22 / ...)
+        const targetPlat = cfg.platform === 'Semua platform' ? 'Semua' : cfg.platform;
+        let platEl = Array.from(document.querySelectorAll('button, div, span'))
+            .find((el) => isVisible(el) && new RegExp(`^${targetPlat}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
+
+        if (!platEl) {
+            const moreBtn = Array.from(document.querySelectorAll('button, div, span'))
+                .find((el) => isVisible(el) && /^\+\d+$/.test(normalizeText(el)));
+            if (moreBtn) {
+                smartClick(moreBtn.closest('button, [role="button"], div') || moreBtn);
+                await sleep(750);
+                platEl = Array.from(document.querySelectorAll('button, div, span'))
+                    .find((el) => isVisible(el) && new RegExp(`^${targetPlat}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
+            }
+        }
+        if (platEl) {
+            smartClick(platEl.closest('button, [role="button"], div') || platEl);
+            await sleep(750);
         }
 
+        // 2. Pilih Jenis Tugas (Follow / Suka / Semua jenis)
         const jenisTrigger = Array.from(document.querySelectorAll('button, div'))
             .find((el) => isVisible(el) && /^Jenis\b/i.test(normalizeText(el)));
         if (jenisTrigger) {
             smartClick(jenisTrigger);
             await sleep(650);
-            const typeRegex = cfg.taskType === 'Like' ? /^(Suka|Like)(\s|\d|$)/i : new RegExp(`^${cfg.taskType}(\\s|\\d|$)`, 'i');
+            const desiredType = cfg.taskType === 'Like' ? 'Suka' : (cfg.taskType === 'Follow' ? 'Follow' : 'Semua jenis');
             const targetType = Array.from(document.querySelectorAll('button, div, span'))
-                .find((el) => isVisible(el) && typeRegex.test(normalizeText(el)));
+                .find((el) => isVisible(el) && new RegExp(`^${desiredType}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
             if (targetType) {
                 smartClick(targetType.closest('button, [role="button"], div') || targetType);
                 await sleep(650);
             }
         }
 
+        // 3. Urutkan menurut (Bayaran tertinggi / Terbaru)
         const sortTrigger = Array.from(document.querySelectorAll('button, div'))
             .find((el) => isVisible(el) && /^Urutkan\b/i.test(normalizeText(el)));
         if (sortTrigger) {
@@ -120,6 +135,19 @@
             if (/instagram\.com\//i.test(href)) return { platform: 'instagram', url: href };
             if (/tiktok\.com\//i.test(href)) return { platform: 'tiktok', url: href };
             if (/(x\.com|twitter\.com)\//i.test(href)) return { platform: 'x', url: href };
+        }
+        return null;
+    }
+
+    function findFirstTaskCard() {
+        // Cari baris tugas yang memiliki nominal bayaran ($0.00...) dan abaikan banner peringatan
+        const nodes = Array.from(document.querySelectorAll('div, button, a'));
+        for (const el of nodes) {
+            if (!isVisible(el)) continue;
+            const txt = normalizeText(el);
+            if (txt.length > 15 && txt.length < 130 && /\$\d+\.\d+/.test(txt) && /(Ikuti|Suka|Follow|Like|Tonton)/i.test(txt)) {
+                return el;
+            }
         }
         return null;
     }
@@ -168,13 +196,14 @@
                     /Periksa follower saya/i,
                     /Periksa suka saya/i,
                     /Periksa like saya/i,
+                    /Periksa tugas saya/i,
                     /^Periksa$/i,
                     /^Verify$/i
                 ]);
 
                 if (verifyBtn && window.__socialCompleted) {
                     window.__socialCompleted = false;
-                    AndroidBridge.logStatus("Memverifikasi tugas...");
+                    AndroidBridge.logStatus("Klik 'Periksa'...");
                     smartClick(verifyBtn);
                     await sleep(1500);
                     continue;
@@ -184,7 +213,9 @@
                 if (target && verifyBtn) {
                     window.__waitingSocial = true;
                     window.__socialCompleted = false;
-                    const isLike = /suka|like|video|postingan|tweet/i.test(bodyText) || window.__botConfig.taskType === 'Like';
+                    const headerEl = document.querySelector('h1, h2, h3, [role="dialog"]');
+                    const modalTitle = headerEl ? normalizeText(headerEl) : '';
+                    const isLike = /\b(Suka|Like)\b/i.test(modalTitle) || window.__botConfig.taskType === 'Like';
                     const actionMode = isLike ? 'like' : 'follow';
                     AndroidBridge.logStatus(`Membuka ${target.platform.toUpperCase()} (${actionMode})...`);
                     AndroidBridge.openSocialUrl(target.platform, target.url, actionMode);
@@ -199,11 +230,10 @@
                     continue;
                 }
 
-                const taskRow = Array.from(document.querySelectorAll('div, button, a, span'))
-                    .find((el) => isVisible(el) && /^(Ikuti|Suka|Follow|Like)\s+(di\s+)?(Instagram|TikTok|X|Twitter)$/i.test(normalizeText(el)));
-                if (taskRow) {
+                const taskCard = findFirstTaskCard();
+                if (taskCard) {
                     AndroidBridge.logStatus("Memilih tugas...");
-                    smartClick(taskRow.closest('div[class*="cursor"], button, a, [role="button"]') || taskRow);
+                    smartClick(taskCard);
                     await sleep(900);
                 }
             }

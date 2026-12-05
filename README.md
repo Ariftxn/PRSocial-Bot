@@ -26,7 +26,7 @@
 
 ## 🚀 Cara Instalasi & Penggunaan
 
-1. **Unduh APK:** Buka halaman [**Releases Terbaru**](https://github.com/Ariftxn/PRSocial-Bot/releases/latest) dan unduh file **`PRSocial-Bot-v1.1.1.apk`**.
+1. **Unduh APK:** Buka halaman [**Releases Terbaru**](https://github.com/Ariftxn/PRSocial-Bot/releases/latest) dan unduh file **`PRSocial-Bot-v1.1.2.apk`**.
 2. **Pasang di Android:** Ketuk file `.apk` yang sudah diunduh dan izinkan pemasangan dari sumber tidak dikenal jika diminta.
 3. **Login Kedua Akun:**
    * Buka tab **`1. PR.SOCIAL`** → login ke akun pekerja PR.SOCIAL Anda, lalu atur filter ke **Instagram → Follow**.

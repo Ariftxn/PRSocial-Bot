@@ -10,7 +10,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="PR.SOCIAL Bot"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="true" android:hardwareAccelerated="true"
         android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
         <activity
             android:name=".MainActivity"
