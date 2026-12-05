@@ -23,6 +23,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeScroll: ScrollView
     private lateinit var webPrSocial: WebView
     private lateinit var webInstagram: WebView
+    private lateinit var webTikTok: WebView
+    private lateinit var webX: WebView
 
     private lateinit var statusText: TextView
     private lateinit var counterText: TextView
@@ -30,13 +32,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabHomeBtn: Button
     private lateinit var tabPrBtn: Button
     private lateinit var tabIgBtn: Button
+    private lateinit var tabTtBtn: Button
+    private lateinit var tabXBtn: Button
 
     private lateinit var limitInput: EditText
     private lateinit var warningBox: TextView
     private lateinit var dailyStatsText: TextView
 
     private var isRunning = false
-    private var autoFollowPending = false
+    private var pendingPlatform = ""
+    private var pendingActionType = "follow"
 
     private var selectedPlatform = "Instagram"
     private var selectedTaskType = "Follow"
@@ -58,34 +63,42 @@ class MainActivity : AppCompatActivity() {
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(14, 12, 14, 12)
+            setPadding(8, 10, 8, 10)
             setBackgroundColor(Color.parseColor("#1E1E24"))
         }
 
-        tabHomeBtn = createTabButton("HOME", "#2563EB", marginEnd = 6) { switchTab(0) }
-        tabPrBtn = createTabButton("PR.SOCIAL", "#3F3F46", marginStart = 4, marginEnd = 4) { switchTab(1) }
-        tabIgBtn = createTabButton("INSTAGRAM", "#3F3F46", marginStart = 6) { switchTab(2) }
+        tabHomeBtn = createTabButton("HOME", "#2563EB") { switchTab(0) }
+        tabPrBtn = createTabButton("PR", "#3F3F46") { switchTab(1) }
+        tabIgBtn = createTabButton("IG", "#3F3F46") { switchTab(2) }
+        tabTtBtn = createTabButton("TIKTOK", "#3F3F46") { switchTab(3) }
+        tabXBtn = createTabButton("X", "#3F3F46") { switchTab(4) }
 
         topBar.addView(tabHomeBtn)
         topBar.addView(tabPrBtn)
         topBar.addView(tabIgBtn)
+        topBar.addView(tabTtBtn)
+        topBar.addView(tabXBtn)
 
         val contentContainer = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
         homeScroll = buildHomeDashboard()
-        webPrSocial = createConfiguredWebView(isInstagram = false).apply { visibility = View.GONE }
-        webInstagram = createConfiguredWebView(isInstagram = true).apply { visibility = View.GONE }
+        webPrSocial = createConfiguredWebView("pr").apply { visibility = View.GONE }
+        webInstagram = createConfiguredWebView("instagram").apply { visibility = View.GONE }
+        webTikTok = createConfiguredWebView("tiktok").apply { visibility = View.GONE }
+        webX = createConfiguredWebView("x").apply { visibility = View.GONE }
 
         contentContainer.addView(homeScroll)
         contentContainer.addView(webPrSocial)
         contentContainer.addView(webInstagram)
+        contentContainer.addView(webTikTok)
+        contentContainer.addView(webX)
 
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(20, 14, 20, 14)
+            setPadding(18, 12, 18, 12)
             setBackgroundColor(Color.parseColor("#1E1E24"))
         }
 
@@ -95,9 +108,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusText = TextView(this).apply {
-            text = "Status: Siap (Atur filter di HOME & login akun)"
+            text = "Status: Siap (Login IG, TikTok & X di tab atas)"
             setTextColor(Color.parseColor("#E4E4E7"))
-            textSize = 12.5f
+            textSize = 12f
         }
 
         counterText = TextView(this).apply {
@@ -142,6 +155,8 @@ class MainActivity : AppCompatActivity() {
 
         webPrSocial.loadUrl("https://pr.social/tasks")
         webInstagram.loadUrl("https://www.instagram.com/accounts/login/")
+        webTikTok.loadUrl("https://www.tiktok.com/login")
+        webX.loadUrl("https://x.com/i/flow/login")
     }
 
     private fun buildHomeDashboard(): ScrollView {
@@ -152,53 +167,71 @@ class MainActivity : AppCompatActivity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "Pengaturan Otomatisasi PR.SOCIAL"
+            text = "PR.SOCIAL Bot v1.1.0 — Multi-Platform"
             setTextColor(Color.WHITE)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
         })
 
         container.addView(TextView(this).apply {
-            text = "Mode Cepat (X11 Speed) • Atur filter platform, jenis tugas, dan batas harian Anda."
+            text = "Login akun di tab IG, TIKTOK, dan X terlebih dahulu sebelum memulai otomatisasi."
             setTextColor(Color.parseColor("#A1A1AA"))
             textSize = 12.5f
-            setPadding(0, 4, 0, 18)
+            setPadding(0, 4, 0, 14)
         })
 
         container.addView(createSectionLabel("1. Pilih Platform Target"))
         val platformGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
+            orientation = RadioGroup.HORIZONTAL
             background = createCardDrawable("#1E1E24")
-            setPadding(20, 14, 20, 14)
+            setPadding(16, 14, 16, 14)
         }
-        val rbIg = createRadio("Instagram (Aktif)", selectedPlatform == "Instagram", true)
-        val rbTiktok = createRadio("TikTok (Segera di v1.1.0)", false, false)
-        val rbX = createRadio("X / Twitter (Segera di v1.1.0)", false, false)
+        val rbIg = createRadio("Instagram", selectedPlatform == "Instagram").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val rbTt = createRadio("TikTok", selectedPlatform == "TikTok").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val rbX = createRadio("X", selectedPlatform == "X").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
+        }
         platformGroup.addView(rbIg)
-        platformGroup.addView(rbTiktok)
+        platformGroup.addView(rbTt)
         platformGroup.addView(rbX)
         platformGroup.setOnCheckedChangeListener { _, checkedId ->
-            if (checkedId == rbIg.id) selectedPlatform = "Instagram"
+            selectedPlatform = when (checkedId) {
+                rbTt.id -> "TikTok"
+                rbX.id -> "X"
+                else -> "Instagram"
+            }
             savePrefs()
         }
         container.addView(platformGroup)
 
-        container.addView(createSectionLabel("2. Jenis Tugas"))
+        container.addView(createSectionLabel("2. Jenis Tugas (Follow / Like)"))
         val typeGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             background = createCardDrawable("#1E1E24")
-            setPadding(20, 14, 20, 14)
+            setPadding(16, 14, 16, 14)
         }
-        val rbFollow = createRadio("Follow", selectedTaskType == "Follow", true).apply {
+        val rbFollow = createRadio("Follow", selectedTaskType == "Follow").apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val rbAllType = createRadio("Semua Jenis", selectedTaskType == "Semua jenis", true).apply {
+        val rbLike = createRadio("Like (Suka)", selectedTaskType == "Like").apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val rbAllType = createRadio("Semua", selectedTaskType == "Semua jenis").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f)
         }
         typeGroup.addView(rbFollow)
+        typeGroup.addView(rbLike)
         typeGroup.addView(rbAllType)
         typeGroup.setOnCheckedChangeListener { _, checkedId ->
-            selectedTaskType = if (checkedId == rbFollow.id) "Follow" else "Semua jenis"
+            selectedTaskType = when (checkedId) {
+                rbLike.id -> "Like"
+                rbAllType.id -> "Semua jenis"
+                else -> "Follow"
+            }
             savePrefs()
         }
         container.addView(typeGroup)
@@ -207,12 +240,12 @@ class MainActivity : AppCompatActivity() {
         val sortGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             background = createCardDrawable("#1E1E24")
-            setPadding(20, 14, 20, 14)
+            setPadding(16, 14, 16, 14)
         }
-        val rbHighest = createRadio("Bayaran tertinggi", selectedSortBy == "Bayaran tertinggi", true).apply {
+        val rbHighest = createRadio("Bayaran tertinggi", selectedSortBy == "Bayaran tertinggi").apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val rbNewest = createRadio("Terbaru", selectedSortBy == "Terbaru", true).apply {
+        val rbNewest = createRadio("Terbaru", selectedSortBy == "Terbaru").apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         sortGroup.addView(rbHighest)
@@ -223,7 +256,7 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(sortGroup)
 
-        container.addView(createSectionLabel("4. Batas Maksimal Follow per Hari (Max Daily Limit)"))
+        container.addView(createSectionLabel("4. Batas Maksimal Tugas per Hari (Max Daily Limit)"))
         val limitCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = createCardDrawable("#1E1E24")
@@ -288,14 +321,6 @@ class MainActivity : AppCompatActivity() {
         })
 
         container.addView(limitCard)
-
-        container.addView(TextView(this).apply {
-            text = "Roadmap Update: Dukungan Auto-Like & Follow untuk X (Twitter) dan TikTok akan hadir pada pembaruan berikutnya."
-            setTextColor(Color.parseColor("#93C5FD"))
-            textSize = 12f
-            setPadding(4, 18, 4, 0)
-        })
-
         scroll.addView(container)
         return scroll
     }
@@ -305,14 +330,14 @@ class MainActivity : AppCompatActivity() {
             warningBox.background = createCardDrawable("#451A1A")
             warningBox.setTextColor(Color.parseColor("#FCA5A5"))
             warningBox.text = "⚠️ PERINGATAN RISIKO TINGGI ($limit/hari):\n" +
-                    "Batas di atas rekomendasi aman (150–200/hari) atau kecepatan >20 follow/jam berisiko memicu Action Block sementara hingga pembatasan akun Instagram (maks total following 7.500). Tetap boleh dilanjutkan atas risiko sendiri."
+                    "Melampaui batas aman harian (150–200/hari) atau kecepatan >20 aksi/jam berisiko memicu Action Block sementara hingga pembatasan akun. Tetap boleh dilanjutkan atas risiko sendiri."
         } else {
             warningBox.background = createCardDrawable("#1E293B")
             warningBox.setTextColor(Color.parseColor("#CBD5E1"))
-            warningBox.text = "ℹ️ Panduan Batas Aman Instagram:\n" +
-                    "• Akun lama aktif: 150–200 follow/hari | Akun baru: 50–100 follow/hari\n" +
-                    "• Batas per jam: ±10–20 follow/jam & total following maksimal 7.500 akun.\n" +
-                    "• Anda tetap bebas mengisi angka di atas 200 jika ingin memaksimalkan tugas."
+            warningBox.text = "ℹ️ Panduan Batas Aman:\n" +
+                    "• Akun lama aktif: 150–200 aksi/hari | Akun baru: 50–100 aksi/hari\n" +
+                    "• Kecepatan disarankan ±10–20 aksi/jam (total following IG maks 7.500).\n" +
+                    "• Anda tetap bebas mengisi angka lebih tinggi jika ingin memaksimalkan tugas."
         }
     }
 
@@ -324,12 +349,11 @@ class MainActivity : AppCompatActivity() {
         setPadding(4, 16, 4, 8)
     }
 
-    private fun createRadio(label: String, checked: Boolean, enabled: Boolean): RadioButton = RadioButton(this).apply {
+    private fun createRadio(label: String, checked: Boolean): RadioButton = RadioButton(this).apply {
         text = label
         isChecked = checked
-        isEnabled = enabled
-        setTextColor(if (enabled) Color.WHITE else Color.parseColor("#71717A"))
-        textSize = 13f
+        setTextColor(Color.WHITE)
+        textSize = 12.5f
     }
 
     private fun createCardDrawable(hexColor: String): GradientDrawable = GradientDrawable().apply {
@@ -337,14 +361,15 @@ class MainActivity : AppCompatActivity() {
         cornerRadius = 18f
     }
 
-    private fun createTabButton(label: String, bgHex: String, marginStart: Int = 0, marginEnd: Int = 0, onClick: () -> Unit): Button = Button(this).apply {
+    private fun createTabButton(label: String, bgHex: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
-        textSize = 12f
+        textSize = 11f
+        setPadding(4, 0, 4, 0)
         setTextColor(Color.WHITE)
         setBackgroundColor(Color.parseColor(bgHex))
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            this.marginStart = marginStart
-            this.marginEnd = marginEnd
+            marginStart = 3
+            marginEnd = 3
         }
         setOnClickListener { onClick() }
     }
@@ -353,10 +378,14 @@ class MainActivity : AppCompatActivity() {
         homeScroll.visibility = if (index == 0) View.VISIBLE else View.GONE
         webPrSocial.visibility = if (index == 1) View.VISIBLE else View.GONE
         webInstagram.visibility = if (index == 2) View.VISIBLE else View.GONE
+        webTikTok.visibility = if (index == 3) View.VISIBLE else View.GONE
+        webX.visibility = if (index == 4) View.VISIBLE else View.GONE
 
         tabHomeBtn.setBackgroundColor(Color.parseColor(if (index == 0) "#2563EB" else "#3F3F46"))
         tabPrBtn.setBackgroundColor(Color.parseColor(if (index == 1) "#F97316" else "#3F3F46"))
         tabIgBtn.setBackgroundColor(Color.parseColor(if (index == 2) "#E1306C" else "#3F3F46"))
+        tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#00F2FE" else "#3F3F46"))
+        tabXBtn.setBackgroundColor(Color.parseColor(if (index == 4) "#0EA5E9" else "#3F3F46"))
     }
 
     private fun pushConfigToWebView() {
@@ -366,7 +395,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopBotManually(reason: String) {
         isRunning = false
-        autoFollowPending = false
+        pendingPlatform = ""
         toggleBtn.text = "MULAI BOT"
         toggleBtn.setBackgroundColor(Color.parseColor("#16A34A"))
         statusText.text = "Status: $reason"
@@ -407,7 +436,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(isInstagram: Boolean): WebView = WebView(this).apply {
+    private fun createConfiguredWebView(type: String): WebView = WebView(this).apply {
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         settings.apply {
             javaScriptEnabled = true
@@ -415,7 +444,7 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = if (isInstagram) {
+            userAgentString = if (type != "pr") {
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             } else {
                 settings.userAgentString.replace("; wv", "")
@@ -426,24 +455,43 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
                 if (!url.startsWith("http://") && !url.startsWith("https://")) return true
-                if (url.contains("applink.instagram.com")) return true
+                if (url.contains("applink.instagram.com") || url.startsWith("intent:")) return true
                 return false
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
                 CookieManager.getInstance().flush()
-                if (!isInstagram) {
-                    val js = assets.open("prsocial_bot.js").bufferedReader().use { it.readText() }
-                    view.evaluateJavascript(js, null)
-                    pushConfigToWebView()
-                    if (isRunning) view.evaluateJavascript("window.setBotState(true);", null)
-                } else {
-                    val js = assets.open("instagram_bot.js").bufferedReader().use { it.readText() }
-                    view.evaluateJavascript(js, null)
-                    if (autoFollowPending && isRunning) {
-                        autoFollowPending = false
-                        view.evaluateJavascript("window.executeInstagramFollow();", null)
+                when (type) {
+                    "pr" -> {
+                        val js = assets.open("prsocial_bot.js").bufferedReader().use { it.readText() }
+                        view.evaluateJavascript(js, null)
+                        pushConfigToWebView()
+                        if (isRunning) view.evaluateJavascript("window.setBotState(true);", null)
+                    }
+                    "instagram" -> {
+                        val js = assets.open("instagram_bot.js").bufferedReader().use { it.readText() }
+                        view.evaluateJavascript(js, null)
+                        if (pendingPlatform == "instagram" && isRunning) {
+                            pendingPlatform = ""
+                            view.evaluateJavascript("window.executeInstagramAction('$pendingActionType');", null)
+                        }
+                    }
+                    "tiktok" -> {
+                        val js = assets.open("tiktok_bot.js").bufferedReader().use { it.readText() }
+                        view.evaluateJavascript(js, null)
+                        if (pendingPlatform == "tiktok" && isRunning) {
+                            pendingPlatform = ""
+                            view.evaluateJavascript("window.executeTikTokAction('$pendingActionType');", null)
+                        }
+                    }
+                    "x" -> {
+                        val js = assets.open("x_bot.js").bufferedReader().use { it.readText() }
+                        view.evaluateJavascript(js, null)
+                        if (pendingPlatform == "x" && isRunning) {
+                            pendingPlatform = ""
+                            view.evaluateJavascript("window.executeXAction('$pendingActionType');", null)
+                        }
                     }
                 }
             }
@@ -469,34 +517,46 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun openInstagramUrl(url: String) {
+        fun openSocialUrl(platform: String, url: String, actionType: String) {
             runOnUiThread {
                 if (!isRunning) return@runOnUiThread
-                autoFollowPending = true
-                switchTab(2)
-                webInstagram.loadUrl(url)
+                pendingPlatform = platform
+                pendingActionType = actionType
+                when (platform) {
+                    "instagram" -> {
+                        switchTab(2)
+                        webInstagram.loadUrl(url)
+                    }
+                    "tiktok" -> {
+                        switchTab(3)
+                        webTikTok.loadUrl(url)
+                    }
+                    "x" -> {
+                        switchTab(4)
+                        webX.loadUrl(url)
+                    }
+                }
             }
         }
 
         @JavascriptInterface
-        fun onFollowDone(success: Boolean) {
+        fun onSocialActionDone(success: Boolean) {
             runOnUiThread {
                 switchTab(1)
-                webPrSocial.evaluateJavascript("window.onInstagramFinished($success);", null)
+                webPrSocial.evaluateJavascript("window.onSocialFinished($success);", null)
             }
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (webPrSocial.visibility == View.VISIBLE && webPrSocial.canGoBack()) {
-            webPrSocial.goBack()
-        } else if (webInstagram.visibility == View.VISIBLE && webInstagram.canGoBack()) {
-            webInstagram.goBack()
-        } else if (homeScroll.visibility != View.VISIBLE) {
-            switchTab(0)
-        } else {
-            super.onBackPressed()
+        when {
+            webPrSocial.visibility == View.VISIBLE && webPrSocial.canGoBack() -> webPrSocial.goBack()
+            webInstagram.visibility == View.VISIBLE && webInstagram.canGoBack() -> webInstagram.goBack()
+            webTikTok.visibility == View.VISIBLE && webTikTok.canGoBack() -> webTikTok.goBack()
+            webX.visibility == View.VISIBLE && webX.canGoBack() -> webX.goBack()
+            homeScroll.visibility != View.VISIBLE -> switchTab(0)
+            else -> super.onBackPressed()
         }
     }
 }

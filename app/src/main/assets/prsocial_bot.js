@@ -3,8 +3,8 @@
     window.__prsocialBotLoaded = true;
 
     window.__botRunning = false;
-    window.__igCompleted = false;
-    window.__waitingIg = false;
+    window.__socialCompleted = false;
+    window.__waitingSocial = false;
     window.__filtersApplied = false;
     window.__botConfig = { platform: 'Instagram', taskType: 'Follow', sortBy: 'Bayaran tertinggi' };
 
@@ -56,20 +56,20 @@
 
     window.setBotState = function (running) {
         window.__botRunning = running;
-        window.__waitingIg = false;
+        window.__waitingSocial = false;
         if (running) {
             window.__filtersApplied = false;
-            AndroidBridge.logStatus("Menerapkan filter & mulai cepat...");
+            AndroidBridge.logStatus("Menerapkan filter & mulai...");
             if (!window.__loopActive) runLoop();
         } else {
             AndroidBridge.logStatus("Bot dihentikan.");
         }
     };
 
-    window.onInstagramFinished = function (success) {
-        window.__waitingIg = false;
-        window.__igCompleted = success;
-        AndroidBridge.logStatus(success ? "Follow IG selesai, verifikasi..." : "Akun IG dilewati.");
+    window.onSocialFinished = function (success) {
+        window.__waitingSocial = false;
+        window.__socialCompleted = success;
+        AndroidBridge.logStatus(success ? "Aksi selesai, memverifikasi..." : "Tugas dilewati.");
     };
 
     async function applyUserFilters() {
@@ -88,8 +88,9 @@
         if (jenisTrigger) {
             smartClick(jenisTrigger);
             await sleep(650);
+            const typeRegex = cfg.taskType === 'Like' ? /^(Suka|Like)(\s|\d|$)/i : new RegExp(`^${cfg.taskType}(\\s|\\d|$)`, 'i');
             const targetType = Array.from(document.querySelectorAll('button, div, span'))
-                .find((el) => isVisible(el) && new RegExp(`^${cfg.taskType}(\\s|\\d|$)`, 'i').test(normalizeText(el)));
+                .find((el) => isVisible(el) && typeRegex.test(normalizeText(el)));
             if (targetType) {
                 smartClick(targetType.closest('button, [role="button"], div') || targetType);
                 await sleep(650);
@@ -112,6 +113,17 @@
         window.__filtersApplied = true;
     }
 
+    function detectTargetLink() {
+        const links = Array.from(document.querySelectorAll('a[href]')).filter((a) => isVisible(a) && !a.href.includes('pr.social'));
+        for (const a of links) {
+            const href = a.href;
+            if (/instagram\.com\//i.test(href)) return { platform: 'instagram', url: href };
+            if (/tiktok\.com\//i.test(href)) return { platform: 'tiktok', url: href };
+            if (/(x\.com|twitter\.com)\//i.test(href)) return { platform: 'x', url: href };
+        }
+        return null;
+    }
+
     async function runLoop() {
         window.__loopActive = true;
         try {
@@ -120,7 +132,7 @@
             while (window.__botRunning) {
                 await sleep(750);
                 if (!window.__botRunning) break;
-                if (window.__waitingIg) continue;
+                if (window.__waitingSocial) continue;
 
                 const bodyText = document.body.innerText || '';
 
@@ -151,22 +163,31 @@
                     continue;
                 }
 
-                const verifyBtn = findClickable([/Periksa follow saya/i, /Periksa follower saya/i]);
-                if (verifyBtn && window.__igCompleted) {
-                    window.__igCompleted = false;
-                    AndroidBridge.logStatus("Klik 'Periksa follow saya'...");
+                const verifyBtn = findClickable([
+                    /Periksa follow saya/i,
+                    /Periksa follower saya/i,
+                    /Periksa suka saya/i,
+                    /Periksa like saya/i,
+                    /^Periksa$/i,
+                    /^Verify$/i
+                ]);
+
+                if (verifyBtn && window.__socialCompleted) {
+                    window.__socialCompleted = false;
+                    AndroidBridge.logStatus("Memverifikasi tugas...");
                     smartClick(verifyBtn);
                     await sleep(1500);
                     continue;
                 }
 
-                const igLink = Array.from(document.querySelectorAll('a[href*="instagram.com/"]'))
-                    .find((a) => isVisible(a) && !a.href.includes('pr.social'));
-                if (igLink && verifyBtn) {
-                    window.__waitingIg = true;
-                    window.__igCompleted = false;
-                    AndroidBridge.logStatus("Membuka profil IG...");
-                    AndroidBridge.openInstagramUrl(igLink.href);
+                const target = detectTargetLink();
+                if (target && verifyBtn) {
+                    window.__waitingSocial = true;
+                    window.__socialCompleted = false;
+                    const isLike = /suka|like|video|postingan|tweet/i.test(bodyText) || window.__botConfig.taskType === 'Like';
+                    const actionMode = isLike ? 'like' : 'follow';
+                    AndroidBridge.logStatus(`Membuka ${target.platform.toUpperCase()} (${actionMode})...`);
+                    AndroidBridge.openSocialUrl(target.platform, target.url, actionMode);
                     continue;
                 }
 
@@ -179,7 +200,7 @@
                 }
 
                 const taskRow = Array.from(document.querySelectorAll('div, button, a, span'))
-                    .find((el) => isVisible(el) && /^Ikuti di Instagram$/i.test(normalizeText(el)));
+                    .find((el) => isVisible(el) && /^(Ikuti|Suka|Follow|Like)\s+(di\s+)?(Instagram|TikTok|X|Twitter)$/i.test(normalizeText(el)));
                 if (taskRow) {
                     AndroidBridge.logStatus("Memilih tugas...");
                     smartClick(taskRow.closest('div[class*="cursor"], button, a, [role="button"]') || taskRow);
