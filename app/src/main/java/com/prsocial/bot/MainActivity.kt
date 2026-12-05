@@ -575,3 +575,109 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        loadDailyStats()
+        CookieManager.getInstance().setAcceptCookie(true)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#121214"))
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 10, 8, 10)
+            setBackgroundColor(Color.parseColor("#1E1E24"))
+        }
+
+        tabHomeBtn = createTabButton("HOME", "#2563EB") { switchTab(0) }
+        tabPrBtn = createTabButton("PR", "#3F3F46") { switchTab(1) }
+        tabIgBtn = createTabButton("IG", "#3F3F46") { switchTab(2) }
+        tabTtBtn = createTabButton("TIKTOK", "#3F3F46") { switchTab(3) }
+        tabXBtn = createTabButton("X", "#3F3F46") { switchTab(4) }
+
+        topBar.addView(tabHomeBtn)
+        topBar.addView(tabPrBtn)
+        topBar.addView(tabIgBtn)
+        topBar.addView(tabTtBtn)
+        topBar.addView(tabXBtn)
+
+        val contentContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        homeScroll = buildHomeDashboard()
+        webPrSocial = createConfiguredWebView("pr").apply { visibility = View.GONE }
+        webInstagram = createConfiguredWebView("instagram").apply { visibility = View.GONE }
+        webTikTok = createConfiguredWebView("tiktok").apply { visibility = View.GONE }
+        webX = createConfiguredWebView("x").apply { visibility = View.GONE }
+
+        contentContainer.addView(homeScroll)
+        contentContainer.addView(webPrSocial)
+        contentContainer.addView(webInstagram)
+        contentContainer.addView(webTikTok)
+        contentContainer.addView(webX)
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(18, 12, 18, 12)
+            setBackgroundColor(Color.parseColor("#1E1E24"))
+        }
+
+        val infoCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        statusText = TextView(this).apply {
+            text = "Status: Siap (Mode Hemat RAM Aktif)"
+            setTextColor(Color.parseColor("#E4E4E7"))
+            textSize = 12f
+        }
+
+        counterText = TextView(this).apply {
+            text = "Hari ini: $todayCompletedCount / $maxDailyLimit tugas"
+            setTextColor(Color.parseColor("#4ADE80"))
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+        }
+
+        infoCol.addView(statusText)
+        infoCol.addView(counterText)
+
+        toggleBtn = Button(this).apply {
+            text = "MULAI BOT"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#16A34A"))
+            setOnClickListener {
+                if (!isRunning) {
+                    if (todayCompletedCount >= maxDailyLimit) {
+                        statusText.text = "Status: Limit harian ($maxDailyLimit) tercapai!"
+                        return@setOnClickListener
+                    }
+                    isRunning = true
+                    text = "STOP BOT"
+                    setBackgroundColor(Color.parseColor("#DC2626"))
+                    switchTab(1)
+                    pushConfigToWebView()
+                    webPrSocial.evaluateJavascript("window.setBotState(true);", null)
+                } else {
+                    stopBotManually("Bot dihentikan pengguna.")
+                }
+            }
+        }
+
+        bottomBar.addView(infoCol)
+        bottomBar.addView(toggleBtn)
+
+        root.addView(topBar)
+        root.addView(contentContainer)
+        root.addView(bottomBar)
+        setContentView(root)
+
+        webPrSocial.loadUrl("https://pr.social/tasks")
+    }
