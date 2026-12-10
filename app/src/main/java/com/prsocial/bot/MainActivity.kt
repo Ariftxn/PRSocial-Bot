@@ -243,6 +243,13 @@ class MainActivity : AppCompatActivity() {
                 maxDailyLimit = if (parsed > 0) parsed else 1
                 savePrefs(); updateCounterUI(); updateWarningBanner(maxDailyLimit)
 
+            }
+        })
+        container.addView(limitCard)
+        scroll.addView(container)
+        return scroll
+    }
+
     private fun syncInputsToVars() {
         apiToken = apiTokenInput.text.toString().trim()
         igUsername = igUserInput.text.toString().trim().removePrefix("@")
