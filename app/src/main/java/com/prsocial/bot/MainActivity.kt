@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.text.Editable
 import android.text.InputType
@@ -16,41 +18,64 @@ import android.view.ViewGroup
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var homeScroll: ScrollView
-    private lateinit var webPrSocial: WebView
     private lateinit var webInstagram: WebView
     private lateinit var webTikTok: WebView
     private lateinit var webX: WebView
+
     private lateinit var statusText: TextView
     private lateinit var counterText: TextView
     private lateinit var toggleBtn: Button
     private lateinit var tabHomeBtn: Button
-    private lateinit var tabPrBtn: Button
     private lateinit var tabIgBtn: Button
     private lateinit var tabTtBtn: Button
     private lateinit var tabXBtn: Button
+
+    private lateinit var apiTokenInput: EditText
+    private lateinit var igUserInput: EditText
+    private lateinit var ttUserInput: EditText
+    private lateinit var xUserInput: EditText
+    private lateinit var apiLogText: TextView
     private lateinit var limitInput: EditText
     private lateinit var warningBox: TextView
     private lateinit var dailyStatsText: TextView
 
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val apiBase = "https://api.pr.social/api/v1"
+
     private var isRunning = false
     private var pendingPlatform = ""
     private var pendingActionType = "follow"
+    private var currentOrderId: Long = -1L
+    private var currentAccountIdentity = ""
+
     private var igLoaded = false
     private var ttLoaded = false
     private var xLoaded = false
 
-    private var selectedPlatform = "Instagram"
+    private var apiToken = "prsa_547e97a31ce490598756763f00211c52677106572bc8608d"
+    private var igUsername = ""
+    private var ttUsername = ""
+    private var xUsername = ""
+
+    private var selectedPlatform = "TikTok"
     private var selectedTaskType = "Follow"
-    private var selectedSortBy = "Bayaran tertinggi"
     private var maxDailyLimit = 150
     private var todayCompletedCount = 0
+    private var todayEarnedUsd = 0.0
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,23 +92,21 @@ class MainActivity : AppCompatActivity() {
             setPadding(8, 10, 8, 10)
             setBackgroundColor(Color.parseColor("#1E1E24"))
         }
-        tabHomeBtn = createTabButton("HOME", "#2563EB") { switchTab(0) }
-        tabPrBtn = createTabButton("PR", "#3F3F46") { switchTab(1) }
-        tabIgBtn = createTabButton("IG", "#3F3F46") { switchTab(2) }
-        tabTtBtn = createTabButton("TIKTOK", "#3F3F46") { switchTab(3) }
-        tabXBtn = createTabButton("X", "#3F3F46") { switchTab(4) }
-        topBar.addView(tabHomeBtn); topBar.addView(tabPrBtn); topBar.addView(tabIgBtn); topBar.addView(tabTtBtn); topBar.addView(tabXBtn)
+        tabHomeBtn = createTabButton("HOME (API)", "#2563EB") { switchTab(0) }
+        tabIgBtn = createTabButton("IG", "#3F3F46") { switchTab(1) }
+        tabTtBtn = createTabButton("TIKTOK", "#3F3F46") { switchTab(2) }
+        tabXBtn = createTabButton("X", "#3F3F46") { switchTab(3) }
+        topBar.addView(tabHomeBtn); topBar.addView(tabIgBtn); topBar.addView(tabTtBtn); topBar.addView(tabXBtn)
 
         val contentContainer = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         homeScroll = buildHomeDashboard()
-        webPrSocial = createConfiguredWebView("pr").apply { visibility = View.GONE }
         webInstagram = createConfiguredWebView("instagram").apply { visibility = View.GONE }
         webTikTok = createConfiguredWebView("tiktok").apply { visibility = View.GONE }
         webX = createConfiguredWebView("x").apply { visibility = View.GONE }
-        contentContainer.addView(homeScroll); contentContainer.addView(webPrSocial)
-        contentContainer.addView(webInstagram); contentContainer.addView(webTikTok); contentContainer.addView(webX)
+        contentContainer.addView(homeScroll); contentContainer.addView(webInstagram)
+        contentContainer.addView(webTikTok); contentContainer.addView(webX)
 
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -96,12 +119,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         statusText = TextView(this).apply {
-            text = "Status: Siap (Mode Hemat RAM Aktif)"
+            text = "Status: Siap (Native Worker API v1)"
             setTextColor(Color.parseColor("#E4E4E7"))
             textSize = 12f
         }
         counterText = TextView(this).apply {
-            text = "Hari ini: $todayCompletedCount / $maxDailyLimit tugas"
+            text = String.format(Locale.US, "Hari ini: %d / %d tugas ($%.4f)", todayCompletedCount, maxDailyLimit, todayEarnedUsd)
             setTextColor(Color.parseColor("#4ADE80"))
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
@@ -114,13 +137,19 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#16A34A"))
             setOnClickListener {
                 if (!isRunning) {
+                    syncInputsToVars()
+                    if (apiToken.isBlank()) {
+                        statusText.text = "Status: Isi API Token prsa_ dulu!"
+                        return@setOnClickListener
+                    }
                     if (todayCompletedCount >= maxDailyLimit) {
                         statusText.text = "Status: Limit harian ($maxDailyLimit) tercapai!"
                         return@setOnClickListener
                     }
-                    isRunning = true; text = "STOP BOT"; setBackgroundColor(Color.parseColor("#DC2626"))
-                    switchTab(1); pushConfigToWebView()
-                    webPrSocial.evaluateJavascript("window.setBotState(true);", null)
+                    isRunning = true
+                    text = "STOP BOT"
+                    setBackgroundColor(Color.parseColor("#DC2626"))
+                    fetchNextApiOrder()
                 } else {
                     stopBotManually("Bot dihentikan pengguna.")
                 }
@@ -129,42 +158,72 @@ class MainActivity : AppCompatActivity() {
         bottomBar.addView(infoCol); bottomBar.addView(toggleBtn)
         root.addView(topBar); root.addView(contentContainer); root.addView(bottomBar)
         setContentView(root)
-        webPrSocial.loadUrl("https://pr.social/tasks")
     }
 
     private fun buildHomeDashboard(): ScrollView {
         val scroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#121214")) }
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 20, 24, 32) }
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 20, 24, 36) }
+
         container.addView(TextView(this).apply {
-            text = "PR.SOCIAL Bot v1.1.3 — Multi-Platform"
+            text = "PR.SOCIAL Bot v2.0.0 — Native Worker API"
             setTextColor(Color.WHITE); textSize = 18f; setTypeface(null, Typeface.BOLD)
         })
         container.addView(TextView(this).apply {
-            text = "Atur filter seperti di web PR.SOCIAL, lalu ketuk tab IG / TIKTOK / X untuk login."
+            text = "Tanpa WebView PR.SOCIAL yang berat — tugas diambil & diklaim langsung lewat API."
             setTextColor(Color.parseColor("#A1A1AA")); textSize = 12.5f; setPadding(0, 4, 0, 12)
         })
-        container.addView(createSectionLabel("1. Platform Target"))
-        container.addView(createDropdownSpinner(listOf("Instagram", "TikTok", "X", "Semua platform"), selectedPlatform) { selectedPlatform = it; savePrefs() })
-        container.addView(createSectionLabel("2. Jenis Tugas"))
-        container.addView(createDropdownSpinner(listOf("Follow", "Like", "Semua jenis"), selectedTaskType) { selectedTaskType = it; savePrefs() })
-        container.addView(createSectionLabel("3. Urutkan Menurut"))
-        container.addView(createDropdownSpinner(listOf("Bayaran tertinggi", "Terbaru"), selectedSortBy) { selectedSortBy = it; savePrefs() })
 
-        container.addView(createSectionLabel("4. Batas Maksimal Tugas per Hari (Max Daily Limit)"))
+        container.addView(createSectionLabel("1. Konfigurasi API & Akun Sosmed"))
+        val apiCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = createCardDrawable("#1E1E24"); setPadding(20, 16, 20, 16) }
+
+        apiTokenInput = createStyledEditText("API Token (prsa_...)", apiToken, InputType.TYPE_CLASS_TEXT)
+        igUserInput = createStyledEditText("Username Instagram (tanpa @)", igUsername, InputType.TYPE_CLASS_TEXT)
+        ttUserInput = createStyledEditText("Username TikTok (tanpa @)", ttUsername, InputType.TYPE_CLASS_TEXT)
+        xUserInput = createStyledEditText("Username X / Twitter (tanpa @)", xUsername, InputType.TYPE_CLASS_TEXT)
+
+        apiCard.addView(apiTokenInput)
+        apiCard.addView(igUserInput)
+        apiCard.addView(ttUserInput)
+        apiCard.addView(xUserInput)
+
+        val linkBtn = Button(this).apply {
+            text = "SIMPAN & TAUTKAN AKUN KE API (/accounts/add)"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2563EB"))
+            setOnClickListener {
+                syncInputsToVars()
+                linkAccountsToApi()
+            }
+        }
+        apiCard.addView(linkBtn)
+
+        apiLogText = TextView(this).apply {
+            text = "Isi username akun yang sudah login di tab IG / TIKTOK / X, lalu ketuk tombol di atas."
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 12f
+            setPadding(0, 10, 0, 0)
+        }
+        apiCard.addView(apiLogText)
+        container.addView(apiCard)
+
+        container.addView(createSectionLabel("2. Filter Target Tugas"))
+        container.addView(createDropdownSpinner(listOf("TikTok", "Instagram", "X"), selectedPlatform) { selectedPlatform = it; savePrefs() })
+        container.addView(createDropdownSpinner(listOf("Follow", "Like", "Semua jenis"), selectedTaskType) { selectedTaskType = it; savePrefs() })
+
+        container.addView(createSectionLabel("3. Batas Maksimal Tugas per Hari"))
         val limitCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = createCardDrawable("#1E1E24"); setPadding(20, 16, 20, 16) }
         dailyStatsText = TextView(this).apply {
-            text = "Progres Hari Ini: $todayCompletedCount dari $maxDailyLimit tugas"
+            text = String.format(Locale.US, "Progres Hari Ini: %d / %d tugas ($%.4f)", todayCompletedCount, maxDailyLimit, todayEarnedUsd)
             setTextColor(Color.parseColor("#4ADE80")); textSize = 13f; setTypeface(null, Typeface.BOLD); setPadding(0, 0, 0, 10)
         }
         limitCard.addView(dailyStatsText)
-        limitInput = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER; setText(maxDailyLimit.toString()); setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#71717A")); hint = "Contoh: 150"; setBackgroundColor(Color.parseColor("#27272A")); setPadding(20, 16, 20, 16)
-        }
+
+        limitInput = createStyledEditText("Contoh: 150", maxDailyLimit.toString(), InputType.TYPE_CLASS_NUMBER)
         limitCard.addView(limitInput)
 
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 12, 0, 12) }
-        for ((label, value) in listOf("80 (Akun Baru)" to 80, "150 (Aman)" to 150, "200 (Maks)" to 200)) {
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 8, 0, 12) }
+        for ((label, value) in listOf("80 (Baru)" to 80, "150 (Aman)" to 150, "200 (Maks)" to 200)) {
             presetRow.addView(Button(this).apply {
                 text = label; textSize = 11f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#3F3F46"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 6 }
@@ -183,17 +242,159 @@ class MainActivity : AppCompatActivity() {
                 val parsed = s?.toString()?.toIntOrNull() ?: 150
                 maxDailyLimit = if (parsed > 0) parsed else 1
                 savePrefs(); updateCounterUI(); updateWarningBanner(maxDailyLimit)
+
+    private fun syncInputsToVars() {
+        apiToken = apiTokenInput.text.toString().trim()
+        igUsername = igUserInput.text.toString().trim().removePrefix("@")
+        ttUsername = ttUserInput.text.toString().trim().removePrefix("@")
+        xUsername = xUserInput.text.toString().trim().removePrefix("@")
+        savePrefs()
+    }
+
+    private fun linkAccountsToApi() {
+        apiLogText.text = "Menautkan akun ke PR.SOCIAL API..."
+        executor.execute {
+            val sb = StringBuilder()
+            for ((plat, user) in listOf("instagram" to igUsername, "tiktok" to ttUsername, "twitter" to xUsername)) {
+                if (user.isBlank()) continue
+                try {
+                    val body = JSONObject().put("platform", plat).put("usernames", JSONArray().put(user)).toString()
+                    val json = JSONObject(httpPostJson("$apiBase/accounts/add?api_token=${enc(apiToken)}", body))
+                    if (json.optBoolean("ok", false)) sb.append("• $plat (@$user): OK (active=${json.optInt("total_active")})\n")
+                    else sb.append("• $plat (@$user): ${json.optString("error")}\n")
+                } catch (e: Exception) { sb.append("• $plat: Gagal (${e.message})\n") }
             }
-        })
-        container.addView(limitCard); scroll.addView(container)
-        return scroll
+            val msg = if (sb.isEmpty()) "Isi minimal satu username sosmed." else sb.toString().trim()
+            mainHandler.post { apiLogText.text = msg }
+        }
+    }
+
+    private fun fetchNextApiOrder() {
+        if (!isRunning) return
+        val platSlug = when (selectedPlatform) { "Instagram" -> "instagram"; "TikTok" -> "tiktok"; else -> "twitter" }
+        val identity = when (platSlug) { "instagram" -> igUsername; "tiktok" -> ttUsername; else -> xUsername }
+        if (identity.isBlank()) { stopBotManually("Username $selectedPlatform belum diisi di HOME!"); return }
+
+        statusText.text = "Status: Mencari layanan $selectedPlatform ($selectedTaskType)..."
+        executor.execute {
+            try {
+                val svcJson = JSONObject(httpGet("$apiBase/services?api_token=${enc(apiToken)}"))
+                if (svcJson.has("error")) { handleApiError(svcJson); return@execute }
+                val services = svcJson.optJSONArray("services") ?: JSONArray()
+                val wantAction = when (selectedTaskType) { "Follow" -> "follow"; "Like" -> "like"; else -> "" }
+
+                var chosenServiceId = -1
+                var chosenAction = "follow"
+                for (i in 0 until services.length()) {
+                    val item = services.getJSONObject(i)
+                    val p = item.optString("platform")
+                    val a = item.optString("action")
+                    if (((p == platSlug) || (platSlug == "twitter" && p == "x")) && (wantAction.isEmpty() || a == wantAction) && item.optInt("available", 0) > 0) {
+                        chosenServiceId = item.optInt("service_id", -1); chosenAction = a; break
+                    }
+                }
+                if (chosenServiceId == -1) {
+                    mainHandler.post { statusText.text = "Status: Tugas kosong, cek lagi 15s..."; mainHandler.postDelayed({ if (isRunning) fetchNextApiOrder() }, 15000) }
+                    return@execute
+                }
+                val orderJson = JSONObject(httpGet("$apiBase/getOrder?service_id=$chosenServiceId&account_identity=${enc(identity)}&api_token=${enc(apiToken)}"))
+                if (orderJson.has("error")) { handleApiError(orderJson); return@execute }
+
+                val resp = orderJson.getJSONObject("response")
+                val orderId = resp.getLong("id")
+                val targetUrl = resp.getString("url")
+                val actionMode = resp.optString("action", chosenAction)
+                mainHandler.post {
+                    if (!isRunning) return@post
+                    currentOrderId = orderId; currentAccountIdentity = identity
+                    pendingPlatform = if (platSlug == "twitter") "x" else platSlug
+                    pendingActionType = if (actionMode == "like") "like" else "follow"
+                    statusText.text = "Status: Eksekusi #$orderId ($pendingActionType)..."
+                    openSocialTabAndLoad(pendingPlatform, targetUrl)
+                }
+            } catch (_: Exception) {
+                mainHandler.post { statusText.text = "Status: Error jaringan, ulangi 10s..."; mainHandler.postDelayed({ if (isRunning) fetchNextApiOrder() }, 10000) }
+            }
+        }
+    }
+
+    private fun handleApiError(json: JSONObject) {
+        val err = json.optString("error", "unknown")
+        val retryAfter = json.optInt("retry_after", 20).coerceAtLeast(5)
+        mainHandler.post {
+            if (!isRunning) return@post
+            when (err) {
+                "account_not_linked" -> stopBotManually("Akun belum ditautkan! Klik Simpan & Tautkan.")
+                "api_token_invalid" -> stopBotManually("API Token tidak valid!")
+                else -> { statusText.text = "Status: API '$err' — tunggu ${retryAfter}s..."; mainHandler.postDelayed({ if (isRunning) fetchNextApiOrder() }, retryAfter * 1000L) }
+            }
+        }
+    }
+
+    private fun verifyOrIgnoreOrder(success: Boolean) {
+        val oid = currentOrderId; val acc = currentAccountIdentity
+        if (oid <= 0 || acc.isBlank()) { if (isRunning) fetchNextApiOrder(); return }
+        statusText.text = if (success) "Status: Verifikasi /check #$oid..." else "Status: Melepas /ignore #$oid..."
+        executor.execute {
+            try {
+                if (success) {
+                    val resJson = JSONObject(httpGet("$apiBase/check?order_id=$oid&account_identity=${enc(acc)}&api_token=${enc(apiToken)}"))
+                    mainHandler.post {
+                        if (resJson.optBoolean("ok", false)) {
+                            val reward = resJson.optDouble("reward", 0.0)
+                            todayCompletedCount++; todayEarnedUsd += reward; savePrefs(); updateCounterUI()
+                            if (todayCompletedCount >= maxDailyLimit) { stopBotManually("Target harian ($maxDailyLimit) tercapai!"); return@post }
+                            statusText.text = String.format(Locale.US, "Status: Dibayar +$%.4f! Jeda 15s...", reward)
+                        } else {
+                            statusText.text = "Status: Check '${resJson.optString("error")}', lanjut 15s..."
+                        }
+                        if (isRunning) mainHandler.postDelayed({ fetchNextApiOrder() }, 15000)
+                    }
+                } else {
+                    httpGet("$apiBase/ignore?order_id=$oid&account_identity=${enc(acc)}&api_token=${enc(apiToken)}")
+                    mainHandler.post { statusText.text = "Status: Tugas dilewati, lanjut 8s..."; if (isRunning) mainHandler.postDelayed({ fetchNextApiOrder() }, 8000) }
+                }
+            } catch (_: Exception) { mainHandler.post { if (isRunning) mainHandler.postDelayed({ fetchNextApiOrder() }, 10000) } }
+        }
+    }
+
+    private fun openSocialTabAndLoad(platform: String, url: String) {
+        when (platform) {
+            "instagram" -> { igLoaded = true; switchTab(1); webInstagram.loadUrl(url) }
+            "tiktok" -> { ttLoaded = true; switchTab(2); webTikTok.loadUrl(url) }
+            "x" -> { xLoaded = true; switchTab(3); webX.loadUrl(url) }
+        }
+    }
+
+    private fun httpGet(urlStr: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"; connectTimeout = 15000; readTimeout = 15000; setRequestProperty("Accept", "application/json")
+        }
+        return (if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
+    }
+
+    private fun httpPostJson(urlStr: String, jsonBody: String): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = 15000; readTimeout = 15000
+            setRequestProperty("Content-Type", "application/json"); setRequestProperty("Accept", "application/json")
+        }
+        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        return (if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)).bufferedReader().use { it.readText() }
+    }
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    private fun createStyledEditText(hintStr: String, initialVal: String, type: Int) = EditText(this).apply {
+        inputType = type; setText(initialVal); hint = hintStr; setTextColor(Color.WHITE)
+        setHintTextColor(Color.parseColor("#71717A")); setBackgroundColor(Color.parseColor("#27272A")); setPadding(20, 16, 20, 16)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 }
     }
 
     private fun createDropdownSpinner(items: List<String>, currentVal: String, onSelect: (String) -> Unit): Spinner {
         val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup) =
                 (super.getView(position, convertView, parent) as TextView).apply { setTextColor(Color.WHITE); textSize = 14f; setPadding(24, 22, 24, 22) }
-            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup) =
                 (super.getDropDownView(position, convertView, parent) as TextView).apply { setBackgroundColor(Color.parseColor("#27272A")); setTextColor(Color.WHITE); textSize = 14f; setPadding(28, 26, 28, 26) }
         }
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -210,10 +411,10 @@ class MainActivity : AppCompatActivity() {
     private fun updateWarningBanner(limit: Int) {
         if (limit > 200) {
             warningBox.background = createCardDrawable("#451A1A"); warningBox.setTextColor(Color.parseColor("#FCA5A5"))
-            warningBox.text = "⚠️ PERINGATAN RISIKO TINGGI ($limit/hari):\nMelampaui batas aman harian (150–200/hari) atau kecepatan >20 aksi/jam berisiko memicu Action Block sementara hingga pembatasan akun."
+            warningBox.text = "⚠️ PERINGATAN ($limit/hari): Melampaui batas aman 150–200 aksi/hari berisiko memicu Action Block."
         } else {
             warningBox.background = createCardDrawable("#1E293B"); warningBox.setTextColor(Color.parseColor("#CBD5E1"))
-            warningBox.text = "ℹ️ Panduan Batas Aman:\n• Akun lama aktif: 150–200 aksi/hari | Akun baru: 50–100 aksi/hari\n• Kecepatan disarankan ±10–20 aksi/jam (total following IG maks 7.500)."
+            warningBox.text = "ℹ️ Mode API Aktif: Jeda otomatis ±15 detik antar aksi sesuai parameter 'delay' dari /services."
         }
     }
 
@@ -222,59 +423,59 @@ class MainActivity : AppCompatActivity() {
     }
     private fun createCardDrawable(hexColor: String) = GradientDrawable().apply { setColor(Color.parseColor(hexColor)); cornerRadius = 18f }
     private fun createTabButton(label: String, bgHex: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 11f; setPadding(4, 0, 4, 0); setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor(bgHex))
+        text = label; textSize = 11.5f; setPadding(4, 0, 4, 0); setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor(bgHex))
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 3; marginEnd = 3 }
         setOnClickListener { onClick() }
     }
 
     private fun switchTab(index: Int) {
         homeScroll.visibility = if (index == 0) View.VISIBLE else View.GONE
-        webPrSocial.visibility = if (index == 1) View.VISIBLE else View.GONE
-        webInstagram.visibility = if (index == 2) View.VISIBLE else View.GONE
-        webTikTok.visibility = if (index == 3) View.VISIBLE else View.GONE
-        webX.visibility = if (index == 4) View.VISIBLE else View.GONE
+        webInstagram.visibility = if (index == 1) View.VISIBLE else View.GONE
+        webTikTok.visibility = if (index == 2) View.VISIBLE else View.GONE
+        webX.visibility = if (index == 3) View.VISIBLE else View.GONE
         tabHomeBtn.setBackgroundColor(Color.parseColor(if (index == 0) "#2563EB" else "#3F3F46"))
-        tabPrBtn.setBackgroundColor(Color.parseColor(if (index == 1) "#F97316" else "#3F3F46"))
-        tabIgBtn.setBackgroundColor(Color.parseColor(if (index == 2) "#E1306C" else "#3F3F46"))
-        tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#06B6D4" else "#3F3F46"))
-        tabXBtn.setBackgroundColor(Color.parseColor(if (index == 4) "#0EA5E9" else "#3F3F46"))
-        if (index == 2 && !igLoaded) { igLoaded = true; webInstagram.loadUrl("https://www.instagram.com/accounts/login/") }
-        else if (index == 3 && !ttLoaded) { ttLoaded = true; webTikTok.loadUrl("https://www.tiktok.com/login") }
-        else if (index == 4 && !xLoaded) { xLoaded = true; webX.loadUrl("https://x.com/i/flow/login") }
-    }
-
-    private fun pushConfigToWebView() {
-        webPrSocial.evaluateJavascript("window.setBotConfig({ platform: '$selectedPlatform', taskType: '$selectedTaskType', sortBy: '$selectedSortBy' });", null)
+        tabIgBtn.setBackgroundColor(Color.parseColor(if (index == 1) "#E1306C" else "#3F3F46"))
+        tabTtBtn.setBackgroundColor(Color.parseColor(if (index == 2) "#06B6D4" else "#3F3F46"))
+        tabXBtn.setBackgroundColor(Color.parseColor(if (index == 3) "#0EA5E9" else "#3F3F46"))
+        if (index == 1 && !igLoaded) { igLoaded = true; webInstagram.loadUrl("https://www.instagram.com/accounts/login/") }
+        else if (index == 2 && !ttLoaded) { ttLoaded = true; webTikTok.loadUrl("https://www.tiktok.com/login") }
+        else if (index == 3 && !xLoaded) { xLoaded = true; webX.loadUrl("https://x.com/i/flow/login") }
     }
 
     private fun stopBotManually(reason: String) {
         isRunning = false; pendingPlatform = ""; toggleBtn.text = "MULAI BOT"
         toggleBtn.setBackgroundColor(Color.parseColor("#16A34A")); statusText.text = "Status: $reason"
-        webPrSocial.evaluateJavascript("window.setBotState(false);", null)
     }
 
     private fun loadDailyStats() {
         val prefs = getSharedPreferences("prsocial_prefs", Context.MODE_PRIVATE)
         val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        selectedPlatform = prefs.getString("platform", "Instagram") ?: "Instagram"
+        apiToken = prefs.getString("api_token", apiToken) ?: apiToken
+        igUsername = prefs.getString("ig_user", "") ?: ""
+        ttUsername = prefs.getString("tt_user", "") ?: ""
+        xUsername = prefs.getString("x_user", "") ?: ""
+        selectedPlatform = prefs.getString("platform", "TikTok") ?: "TikTok"
         selectedTaskType = prefs.getString("task_type", "Follow") ?: "Follow"
-        selectedSortBy = prefs.getString("sort_by", "Bayaran tertinggi") ?: "Bayaran tertinggi"
         maxDailyLimit = prefs.getInt("max_daily_limit", 150)
-        todayCompletedCount = if (prefs.getString("last_date", todayKey) == todayKey) prefs.getInt("today_count", 0) else 0
+        val isToday = prefs.getString("last_date", todayKey) == todayKey
+        todayCompletedCount = if (isToday) prefs.getInt("today_count", 0) else 0
+        todayEarnedUsd = if (isToday) prefs.getFloat("today_usd", 0f).toDouble() else 0.0
         savePrefs()
     }
 
     private fun savePrefs() {
         val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         getSharedPreferences("prsocial_prefs", Context.MODE_PRIVATE).edit()
-            .putString("last_date", todayKey).putString("platform", selectedPlatform)
-            .putString("task_type", selectedTaskType).putString("sort_by", selectedSortBy)
-            .putInt("max_daily_limit", maxDailyLimit).putInt("today_count", todayCompletedCount).apply()
+            .putString("last_date", todayKey).putString("api_token", apiToken)
+            .putString("ig_user", igUsername).putString("tt_user", ttUsername).putString("x_user", xUsername)
+            .putString("platform", selectedPlatform).putString("task_type", selectedTaskType)
+            .putInt("max_daily_limit", maxDailyLimit).putInt("today_count", todayCompletedCount)
+            .putFloat("today_usd", todayEarnedUsd.toFloat()).apply()
     }
 
     private fun updateCounterUI() {
-        counterText.text = "Hari ini: $todayCompletedCount / $maxDailyLimit tugas"
-        if (::dailyStatsText.isInitialized) dailyStatsText.text = "Progres Hari Ini: $todayCompletedCount dari $maxDailyLimit tugas"
+        counterText.text = String.format(Locale.US, "Hari ini: %d / %d tugas ($%.4f)", todayCompletedCount, maxDailyLimit, todayEarnedUsd)
+        if (::dailyStatsText.isInitialized) dailyStatsText.text = String.format(Locale.US, "Progres Hari Ini: %d / %d tugas ($%.4f)", todayCompletedCount, maxDailyLimit, todayEarnedUsd)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -311,23 +512,11 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url); CookieManager.getInstance().flush()
-                when (type) {
-                    "pr" -> {
-                        view.evaluateJavascript(assets.open("prsocial_bot.js").bufferedReader().use { it.readText() }, null)
-                        pushConfigToWebView(); if (isRunning) view.evaluateJavascript("window.setBotState(true);", null)
-                    }
-                    "instagram" -> {
-                        view.evaluateJavascript(assets.open("instagram_bot.js").bufferedReader().use { it.readText() }, null)
-                        if (pendingPlatform == "instagram" && isRunning) { pendingPlatform = ""; view.evaluateJavascript("window.executeInstagramAction('$pendingActionType');", null) }
-                    }
-                    "tiktok" -> {
-                        view.evaluateJavascript(assets.open("tiktok_bot.js").bufferedReader().use { it.readText() }, null)
-                        if (pendingPlatform == "tiktok" && isRunning) { pendingPlatform = ""; view.evaluateJavascript("window.executeTikTokAction('$pendingActionType');", null) }
-                    }
-                    "x" -> {
-                        view.evaluateJavascript(assets.open("x_bot.js").bufferedReader().use { it.readText() }, null)
-                        if (pendingPlatform == "x" && isRunning) { pendingPlatform = ""; view.evaluateJavascript("window.executeXAction('$pendingActionType');", null) }
-                    }
+                view.evaluateJavascript(assets.open("${type}_bot.js").bufferedReader().use { it.readText() }, null)
+                if (pendingPlatform == type && isRunning) {
+                    pendingPlatform = ""
+                    val fn = when (type) { "instagram" -> "executeInstagramAction"; "tiktok" -> "executeTikTokAction"; else -> "executeXAction" }
+                    view.evaluateJavascript("window.$fn('$pendingActionType');", null)
                 }
             }
         }
@@ -335,32 +524,14 @@ class MainActivity : AppCompatActivity() {
 
     inner class BotJsBridge {
         @JavascriptInterface fun logStatus(msg: String) { runOnUiThread { statusText.text = "Status: $msg" } }
-        @JavascriptInterface fun incrementCompleted() {
-            runOnUiThread {
-                todayCompletedCount++; savePrefs(); updateCounterUI()
-                if (todayCompletedCount >= maxDailyLimit) stopBotManually("Target harian ($maxDailyLimit) tercapai!")
-            }
-        }
-        @JavascriptInterface fun openSocialUrl(platform: String, url: String, actionType: String) {
-            runOnUiThread {
-                if (!isRunning) return@runOnUiThread
-                pendingPlatform = platform; pendingActionType = actionType
-                when (platform) {
-                    "instagram" -> { igLoaded = true; switchTab(2); webInstagram.loadUrl(url) }
-                    "tiktok" -> { ttLoaded = true; switchTab(3); webTikTok.loadUrl(url) }
-                    "x" -> { xLoaded = true; switchTab(4); webX.loadUrl(url) }
-                }
-            }
-        }
-        @JavascriptInterface fun onSocialActionDone(success: Boolean) {
-            runOnUiThread { switchTab(1); webPrSocial.evaluateJavascript("window.onSocialFinished($success);", null) }
-        }
+        @JavascriptInterface fun incrementCompleted() {}
+        @JavascriptInterface fun openSocialUrl(platform: String, url: String, actionType: String) {}
+        @JavascriptInterface fun onSocialActionDone(success: Boolean) { runOnUiThread { switchTab(0); verifyOrIgnoreOrder(success) } }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            webPrSocial.visibility == View.VISIBLE && webPrSocial.canGoBack() -> webPrSocial.goBack()
             webInstagram.visibility == View.VISIBLE && webInstagram.canGoBack() -> webInstagram.goBack()
             webTikTok.visibility == View.VISIBLE && webTikTok.canGoBack() -> webTikTok.goBack()
             webX.visibility == View.VISIBLE && webX.canGoBack() -> webX.goBack()
