@@ -418,14 +418,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun createSectionLabel(text: String) = TextView(this).apply {
-        this.text = text; setTextColor(Color.parseColor("#F4F4F5")); textSize = 14f; setTypeface(null, Typeface.BOLD); setPadding(4, 16, 4, 8)
+    private fun createSectionLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            setTextColor(Color.parseColor("#F4F4F5"))
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(4, 16, 4, 8)
+        }
     }
-    private fun createCardDrawable(hexColor: String) = GradientDrawable().apply { setColor(Color.parseColor(hexColor)); cornerRadius = 18f }
-    private fun createTabButton(label: String, bgHex: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 11.5f; setPadding(4, 0, 4, 0); setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor(bgHex))
-        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 3; marginEnd = 3 }
-        setOnClickListener { onClick() }
+
+    private fun createCardDrawable(hexColor: String): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(hexColor))
+            cornerRadius = 18f
+        }
+    }
+
+    private fun createTabButton(label: String, bgHex: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 11.5f
+            setPadding(4, 0, 4, 0)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor(bgHex))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 3
+                marginEnd = 3
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun switchTab(index: Int) {
