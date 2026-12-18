@@ -11,8 +11,8 @@ android {
         applicationId = "com.prsocial.bot"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.1.3"
+        versionCode = 20
+        versionName = "1.1.4-ig"
     }
 
     signingConfigs {
