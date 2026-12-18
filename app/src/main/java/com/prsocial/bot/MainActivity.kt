@@ -9,7 +9,10 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.text.Editable
 import android.text.InputType
@@ -19,6 +22,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -34,15 +38,34 @@ import kotlin.math.sin
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val VIEW_MODE_HOME = 0
+        private const val VIEW_MODE_VIEW = 1
+        private const val PR_TASKS_URL = "https://pr.social/tasks"
+        private const val APP_VERSION_LABEL = "v1.1.6-ig"
+    }
+
     private data class ActivityEntry(val time: String, val message: String, val type: String)
 
-    // Existing core views & preserved logic state
+    // Core layout & WebView containers
+    private lateinit var homePanel: FrameLayout
     private lateinit var homeScroll: ScrollView
     private lateinit var webPrSocial: WebView
     private lateinit var webInstagram: WebView
+
+    // Shared status / compact bar views (PR & IG tabs)
     private lateinit var statusText: TextView
     private lateinit var counterText: TextView
     private lateinit var toggleBtn: Button
+    private lateinit var compactModeHomeBtn: LinearLayout
+    private lateinit var compactModeViewBtn: LinearLayout
+    private lateinit var compactModeHomeIcon: VectorIconView
+    private lateinit var compactModeViewIcon: VectorIconView
+    private lateinit var compactModeHomeLabel: TextView
+    private lateinit var compactModeViewLabel: TextView
+    private lateinit var compactModeHintText: TextView
+
+    // Top Navigation views
     private lateinit var tabHomeBtn: View
     private lateinit var tabPrBtn: View
     private lateinit var tabIgBtn: View
@@ -55,13 +78,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabPrIcon: VectorIconView
     private lateinit var tabIgIcon: VectorIconView
 
+    // Settings controls
     private lateinit var limitInput: EditText
     private lateinit var warningBox: TextView
     private lateinit var dailyStatsText: TextView
     private lateinit var sortSpinner: Spinner
     private lateinit var settingsCardView: LinearLayout
 
-    // HOME redesigned dynamic views
+    // HOME dashboard dynamic views
     private lateinit var readyPill: LinearLayout
     private lateinit var readyPillBg: GradientDrawable
     private lateinit var readyDot: View
@@ -76,15 +100,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var maxLimitLabelText: TextView
     private lateinit var activityContainer: LinearLayout
 
+    // HOME bottom primary action (dual mode HOME / VIEW + running controls)
     private lateinit var homeBottomAction: FrameLayout
-    private lateinit var ctaBgDrawable: GradientCardDrawable
-    private lateinit var ctaIconView: VectorIconView
-    private lateinit var ctaTitleText: TextView
-    private lateinit var ctaSubText: TextView
+    private lateinit var homeDualStartRow: LinearLayout
+    private lateinit var homeRunningPanel: LinearLayout
+    private lateinit var homeModeHomePill: LinearLayout
+    private lateinit var homeModeViewPill: LinearLayout
+    private lateinit var homeModeHomeIcon: VectorIconView
+    private lateinit var homeModeViewIcon: VectorIconView
+    private lateinit var homeModeHomeLabel: TextView
+    private lateinit var homeModeViewLabel: TextView
+    private lateinit var homeStopSubText: TextView
     private lateinit var compactBottomBar: LinearLayout
 
+    // Runtime state
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingTasksRunnable: Runnable? = null
+
     private var activeTabIndex = 0
+    private var activeBotWebTab = 1 // 1 = PR, 2 = IG
+    private var botViewMode = VIEW_MODE_HOME
+    private var preferredViewMode = VIEW_MODE_HOME
+
     private var isRunning = false
+    private var awaitingTasksPageStart = false
+    private var tasksNavAttemptCount = 0
+    private var tasksLoadTriggered = false
+    private var tasksStartToken = 0
+
     private var pendingPlatform = ""
     private var pendingActionType = "follow"
     private var igLoaded = false
@@ -114,7 +157,7 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().setAcceptCookie(true)
 
         val root = FrameLayout(this).apply {
-            background = HomeBackdropDrawable()
+            setBackgroundColor(Color.parseColor("#070713"))
             clipChildren = false
         }
         val mainColumn = LinearLayout(this).apply {
@@ -138,14 +181,38 @@ class MainActivity : AppCompatActivity() {
         // Pre-build preserved settings controls so lateinit refs are always ready
         buildSettingsPanel()
 
+        webPrSocial = createConfiguredWebView("pr").apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+        webInstagram = createConfiguredWebView("instagram").apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+
+        // Opaque wrapper guarantees background WebViews stay full-size & hidden underneath HOME
         homeScroll = buildHomeDashboard()
-        webPrSocial = createConfiguredWebView("pr").apply { visibility = View.GONE }
-        webInstagram = createConfiguredWebView("instagram").apply { visibility = View.GONE }
-        contentContainer.addView(homeScroll)
+        homePanel = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            background = HomeBackdropDrawable()
+            isClickable = true
+            isFocusable = true
+            addView(homeScroll)
+        }
+
         contentContainer.addView(webPrSocial)
         contentContainer.addView(webInstagram)
+        contentContainer.addView(homePanel)
 
-        // Bottom area: Primary CTA on HOME, compact live bar on PR / IG
         val bottomHost = FrameLayout(this).apply {
             clipChildren = false
             layoutParams = LinearLayout.LayoutParams(
@@ -169,7 +236,13 @@ class MainActivity : AppCompatActivity() {
         renderRecentActivities()
         switchTab(0)
 
-        webPrSocial.loadUrl("https://pr.social/tasks")
+        webPrSocial.loadUrl(PR_TASKS_URL)
+    }
+
+    override fun onDestroy() {
+        cancelPendingTasksCheck()
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     private fun buildTopNavigation(): FrameLayout {
@@ -194,7 +267,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val homeParts = createNavTabItem("HOME", "home") { switchTab(0) }
+        val homeParts = createNavTabItem("HOME", "home") { onTopHomeTabClicked() }
         tabHomeBtn = homeParts.container
         tabHomeIcon = homeParts.icon
         tabHomeLabel = homeParts.label
@@ -228,6 +301,15 @@ class MainActivity : AppCompatActivity() {
         return outer
     }
 
+    private fun onTopHomeTabClicked() {
+        // Aturan #4: ketika bot sedang berjalan (mode VIEW), klik tombol HOME mengunci bot di mode HOME
+        if (isRunning && botViewMode != VIEW_MODE_HOME) {
+            setBotViewMode(VIEW_MODE_HOME, jumpIfRunning = false, announce = true)
+        } else {
+            switchTab(0)
+        }
+    }
+
     private data class NavTabParts(val container: LinearLayout, val icon: VectorIconView, val label: TextView)
 
     private fun createNavTabItem(text: String, iconKind: String, onClick: () -> Unit): NavTabParts {
@@ -247,11 +329,16 @@ class MainActivity : AppCompatActivity() {
         }
         val lbl = TextView(this).apply {
             this.text = text
+            gravity = Gravity.CENTER_HORIZONTAL
             textSize = 11.5f
             letterSpacing = 0.04f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(0, dp(3f), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         box.addView(icon)
         box.addView(lbl)
@@ -260,6 +347,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildHomeDashboard(): ScrollView {
         val scroll = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -270,7 +361,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10f), dp(2f), dp(10f), dp(10f))
         }
 
-        // B. Brand Header
+        // Brand Header
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -380,7 +471,7 @@ class MainActivity : AppCompatActivity() {
         brandRow.addView(settingsBtn)
         container.addView(brandRow)
 
-        // C. Welcome Section
+        // Welcome Section
         val welcomeCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6f), dp(4f), dp(6f), dp(14f))
@@ -400,7 +491,7 @@ class MainActivity : AppCompatActivity() {
         })
         container.addView(welcomeCol)
 
-        // D. Bot Status Card (with subtle glowing gradient border)
+        // Bot Status Card
         val statusCardBg = GradientCardDrawable(
             fillColors = intArrayOf(Color.parseColor("#181938"), Color.parseColor("#0F1228"), Color.parseColor("#0F1836")),
             borderColors = intArrayOf(Color.parseColor("#5F7CFF"), Color.parseColor("#8B2CFF"), Color.parseColor("#1E6BFF"), Color.parseColor("#00CFFF")),
@@ -430,7 +521,9 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f)
             isClickable = true
             isFocusable = true
-            setOnClickListener { toggleBotAction() }
+            setOnClickListener {
+                if (!isRunning) initiateBotStart(preferredViewMode) else stopBotManually("Bot dihentikan pengguna.")
+            }
         }
         botPlayCircleBg = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
@@ -554,7 +647,7 @@ class MainActivity : AppCompatActivity() {
         statusCard.addView(statusRight)
         container.addView(statusCard)
 
-        // E. Platform Cards (side-by-side, matched height)
+        // Platform Cards
         val cardsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
@@ -616,7 +709,7 @@ class MainActivity : AppCompatActivity() {
         cardsRow.addView(prCard)
         container.addView(cardsRow)
 
-        // F. Daily Progress Card
+        // Daily Progress Card
         val progressCardBg = GradientDrawable().apply {
             cornerRadius = dpf(18f)
             setColor(Color.parseColor("#111326"))
@@ -699,7 +792,7 @@ class MainActivity : AppCompatActivity() {
         progressCard.addView(progFooter)
         container.addView(progressCard)
 
-        // G. Recent Activity Card
+        // Recent Activity Card
         val actCardBg = GradientDrawable().apply {
             cornerRadius = dpf(18f)
             setColor(Color.parseColor("#111326"))
@@ -854,117 +947,355 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setPadding(dp(10f), dp(2f), dp(10f), dp(10f))
-            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(10f), dp(4f), dp(10f), dp(10f))
+            setBackgroundColor(Color.parseColor("#0A0B1B"))
         }
-        ctaBgDrawable = GradientCardDrawable(
+
+        // State 1 (Stopped): Dual Mulai Mode Buttons — HOME (Background) & VIEW (Live PR <-> IG)
+        homeDualStartRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val startHomeBtn = buildDualStartButton(
+            title = "HOME",
+            subtitle = "Mulai • Diam di Home",
+            iconKind = "home",
             fillColors = intArrayOf(
-                Color.parseColor("#E000FF"),
-                Color.parseColor("#8B2CFF"),
-                Color.parseColor("#1769FF"),
-                Color.parseColor("#00CFFF")
+                Color.parseColor("#7C3AED"),
+                Color.parseColor("#4F46E5"),
+                Color.parseColor("#1D4ED8")
+            ),
+            glowLeft = Color.parseColor("#487C3AED"),
+            glowRight = Color.parseColor("#401D4ED8")
+        ) {
+            initiateBotStart(VIEW_MODE_HOME)
+        }
+        (startHomeBtn.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3f)
+
+        val startViewBtn = buildDualStartButton(
+            title = "VIEW",
+            subtitle = "Mulai • Lihat PR ↔ IG",
+            iconKind = "eye",
+            fillColors = intArrayOf(
+                Color.parseColor("#D946EF"),
+                Color.parseColor("#7C3AED"),
+                Color.parseColor("#06B6D4")
+            ),
+            glowLeft = Color.parseColor("#48D946EF"),
+            glowRight = Color.parseColor("#4806B6D4")
+        ) {
+            initiateBotStart(VIEW_MODE_VIEW)
+        }
+        (startViewBtn.layoutParams as LinearLayout.LayoutParams).marginStart = dp(3f)
+
+        homeDualStartRow.addView(startHomeBtn)
+        homeDualStartRow.addView(startViewBtn)
+
+        // State 2 (Running): Mode switcher pill (HOME / VIEW) + Hentikan Bot button
+        homeRunningPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val switcherShell = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
+            background = GradientDrawable().apply {
+                cornerRadius = dpf(14f)
+                setColor(Color.parseColor("#13162D"))
+                setStroke(dp(1f), Color.parseColor("#2B3159"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(40f)
+            ).apply { bottomMargin = dp(7f) }
+        }
+
+        val homeParts = buildModePill("home", "HOME • Diam") {
+            setBotViewMode(VIEW_MODE_HOME, jumpIfRunning = false, announce = true)
+        }
+        homeModeHomePill = homeParts.container
+        homeModeHomeIcon = homeParts.icon
+        homeModeHomeLabel = homeParts.label
+
+        val viewParts = buildModePill("eye", "VIEW • Live") {
+            setBotViewMode(VIEW_MODE_VIEW, jumpIfRunning = true, announce = true)
+        }
+        homeModeViewPill = viewParts.container
+        homeModeViewIcon = viewParts.icon
+        homeModeViewLabel = viewParts.label
+
+        switcherShell.addView(homeModeHomePill)
+        switcherShell.addView(homeModeViewPill)
+
+        val stopBg = GradientCardDrawable(
+            fillColors = intArrayOf(
+                Color.parseColor("#E11D48"),
+                Color.parseColor("#C026D3"),
+                Color.parseColor("#7C3AED")
             ),
             borderColors = intArrayOf(
                 Color.parseColor("#66FFFFFF"),
                 Color.parseColor("#22FFFFFF"),
                 Color.parseColor("#55FFFFFF")
             ),
-            radiusPx = dpf(20f),
+            radiusPx = dpf(18f),
             strokePx = dpf(1f),
-            glowPadPx = dpf(5f),
-            glowLeftColor = Color.parseColor("#55E000FF"),
-            glowRightColor = Color.parseColor("#5500CFFF"),
+            glowPadPx = dpf(4f),
+            glowLeftColor = Color.parseColor("#55E11D48"),
+            glowRightColor = Color.parseColor("#507C3AED"),
             waveColorA = Color.TRANSPARENT,
             waveColorB = Color.TRANSPARENT,
             drawWaves = false
         )
-        val btn = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
+        val stopBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(74f)
+                dp(62f)
             )
-            background = makeRipple(ctaBgDrawable, 20f)
+            background = makeRipple(stopBg, 18f)
             isClickable = true
             isFocusable = true
-            setOnClickListener { toggleBotAction() }
+            setOnClickListener { stopBotManually("Bot dihentikan pengguna.") }
         }
-        val centerWrap = FrameLayout(this).apply {
+        val stopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setPadding(dp(18f), 0, dp(60f), 0)
+            setPadding(dp(16f), 0, dp(16f), 0)
         }
-        val centerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-        }
-        ctaIconView = VectorIconView(this, "play", Color.WHITE).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f))
-        }
-        val txtCol = LinearLayout(this).apply {
+        stopRow.addView(VectorIconView(this, "stop", Color.WHITE).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f))
+        })
+        val stopTextCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
+                0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(12f) }
+                1f
+            ).apply {
+                marginStart = dp(10f)
+                marginEnd = dp(10f)
+            }
         }
-        ctaTitleText = TextView(this).apply {
-            text = "Mulai Bot"
+        stopTextCol.addView(TextView(this).apply {
+            text = "Hentikan Bot"
             setTextColor(Color.WHITE)
-            textSize = 18.5f
+            textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             includeFontPadding = false
-        }
-        ctaSubText = TextView(this).apply {
-            text = "Klik untuk memulai tugas otomatis"
-            setTextColor(Color.parseColor("#F1EAFF"))
-            textSize = 11.5f
-            setPadding(0, dp(2f), 0, 0)
+        })
+        homeStopSubText = TextView(this).apply {
+            text = lastRawStatus
+            setTextColor(Color.parseColor("#FCE7F3"))
+            textSize = 11f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2f), 0, 0)
         }
-        txtCol.addView(ctaTitleText)
-        txtCol.addView(ctaSubText)
-        centerRow.addView(ctaIconView)
-        centerRow.addView(txtCol)
-        centerWrap.addView(centerRow)
+        stopTextCol.addView(homeStopSubText)
+        stopRow.addView(stopTextCol)
+        stopBtn.addView(stopRow)
 
-        val arrowBadge = FrameLayout(this).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(34f), dp(34f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                marginEnd = dp(18f)
-            }
-            background = GradientDrawable().apply {
-                cornerRadius = dpf(10f)
-                setColor(Color.parseColor("#2AFFFFFF"))
-                setStroke(dp(1f), Color.parseColor("#55FFFFFF"))
-            }
-        }
-        arrowBadge.addView(VectorIconView(this, "chevron", Color.WHITE).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(12f), dp(14f), Gravity.CENTER)
-        })
+        homeRunningPanel.addView(switcherShell)
+        homeRunningPanel.addView(stopBtn)
 
-        btn.addView(centerWrap)
-        btn.addView(arrowBadge)
-        wrapper.addView(btn)
+        wrapper.addView(homeDualStartRow)
+        wrapper.addView(homeRunningPanel)
         return wrapper
     }
 
-    private fun buildCompactBottomBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
+    private fun buildDualStartButton(
+        title: String,
+        subtitle: String,
+        iconKind: String,
+        fillColors: IntArray,
+        glowLeft: Int,
+        glowRight: Int,
+        onClick: () -> Unit
+    ): FrameLayout {
+        val bg = GradientCardDrawable(
+            fillColors = fillColors,
+            borderColors = intArrayOf(
+                Color.parseColor("#66FFFFFF"),
+                Color.parseColor("#22FFFFFF"),
+                Color.parseColor("#55FFFFFF")
+            ),
+            radiusPx = dpf(18f),
+            strokePx = dpf(1f),
+            glowPadPx = dpf(4f),
+            glowLeftColor = glowLeft,
+            glowRightColor = glowRight,
+            waveColorA = Color.TRANSPARENT,
+            waveColorB = Color.TRANSPARENT,
+            drawWaves = false
+        )
+        return FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(72f), 1f)
+            background = makeRipple(bg, 18f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+
+            val inner = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            }
+            val iconCircle = FrameLayout(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(34f), dp(34f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#2DFFFFFF"))
+                    setStroke(dp(1f), Color.parseColor("#55FFFFFF"))
+                }
+            }
+            iconCircle.addView(VectorIconView(this@MainActivity, iconKind, Color.WHITE).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(17f), dp(17f), Gravity.CENTER)
+            })
+            val col = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(8f)
+                }
+            }
+            col.addView(TextView(this@MainActivity).apply {
+                text = title
+                setTextColor(Color.WHITE)
+                textSize = 15.5f
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 1
+                includeFontPadding = false
+            })
+            col.addView(TextView(this@MainActivity).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#EEF2FF"))
+                textSize = 10f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2f), 0, 0)
+            })
+            inner.addView(iconCircle)
+            inner.addView(col)
+            addView(inner)
+        }
+    }
+
+    private data class ModePillParts(val container: LinearLayout, val icon: VectorIconView, val label: TextView)
+
+    private fun buildModePill(iconKind: String, text: String, onClick: () -> Unit): ModePillParts {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+            setOnClickListener { onClick() }
+        }
+        val icon = VectorIconView(this, iconKind, Color.parseColor("#A6AAC5")).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f))
+        }
+        val lbl = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#A6AAC5"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(6f), 0, 0, 0)
+        }
+        box.addView(icon)
+        box.addView(lbl)
+        return ModePillParts(box, icon, lbl)
+    }
+
+    private fun buildCompactBottomBar(): LinearLayout {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(7f), dp(12f), dp(9f))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#0D1022"))
                 setStroke(dp(1f), Color.parseColor("#23284A"))
             }
+        }
+
+        // Mini mode row (HOME / VIEW) right inside PR & IG tabs too
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(30f)
+            ).apply { bottomMargin = dp(6f) }
+        }
+        modeRow.addView(TextView(this).apply {
+            text = "Mode:"
+            setTextColor(Color.parseColor("#9DA5C7"))
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, dp(8f), 0)
+        })
+
+        val cHomeParts = buildModePill("home", "HOME") {
+            setBotViewMode(VIEW_MODE_HOME, jumpIfRunning = false, announce = isRunning)
+        }
+        compactModeHomeBtn = cHomeParts.container.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(82f), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                marginEnd = dp(6f)
+            }
+        }
+        compactModeHomeIcon = cHomeParts.icon
+        compactModeHomeLabel = cHomeParts.label
+
+        val cViewParts = buildModePill("eye", "VIEW") {
+            setBotViewMode(VIEW_MODE_VIEW, jumpIfRunning = true, announce = isRunning)
+        }
+        compactModeViewBtn = cViewParts.container.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(82f), ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        compactModeViewIcon = cViewParts.icon
+        compactModeViewLabel = cViewParts.label
+
+        compactModeHintText = TextView(this).apply {
+            text = "Diam di Home"
+            setTextColor(Color.parseColor("#7D85AD"))
+            textSize = 10.5f
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(6f)
+            }
+        }
+
+        modeRow.addView(compactModeHomeBtn)
+        modeRow.addView(compactModeViewBtn)
+        modeRow.addView(compactModeHintText)
+
+        // Status + MULAI/STOP row
+        val mainRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val infoCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -999,11 +1330,16 @@ class MainActivity : AppCompatActivity() {
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
             ).apply { cornerRadius = dpf(12f) }
-            setOnClickListener { toggleBotAction() }
+            setOnClickListener {
+                if (!isRunning) initiateBotStart(preferredViewMode) else stopBotManually("Bot dihentikan pengguna.")
+            }
         }
-        bar.addView(infoCol)
-        bar.addView(toggleBtn)
-        return bar
+        mainRow.addView(infoCol)
+        mainRow.addView(toggleBtn)
+
+        wrapper.addView(modeRow)
+        wrapper.addView(mainRow)
+        return wrapper
     }
 
     private fun buildSettingsPanel() {
@@ -1024,7 +1360,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         settingsCardView.addView(TextView(this).apply {
-            text = "Mode Instagram Only (Follow otomatis) • v1.1.5-ig"
+            text = "Mode Instagram Only (Follow otomatis) • $APP_VERSION_LABEL"
             setTextColor(Color.parseColor("#A6AAC5"))
             textSize = 12f
             setPadding(0, dp(2f), 0, dp(10f))
@@ -1384,11 +1720,57 @@ class MainActivity : AppCompatActivity() {
         return RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), bg, mask)
     }
 
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        currentFocus?.windowToken?.let { imm?.hideSoftInputFromWindow(it, 0) }
+    }
+
+    /**
+     * Menjaga ukuran layout WebView tetap penuh (VISIBLE di belakang homePanel buram / INVISIBLE)
+     * agar DOM, getBoundingClientRect, scrollIntoView, dan timer JS tetap bekerja saat mode HOME aktif.
+     */
+    private fun syncBackgroundWebViews() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val prio = if (isRunning) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND
+            webPrSocial.setRendererPriorityPolicy(prio, false)
+            webInstagram.setRendererPriorityPolicy(prio, false)
+        }
+
+        when (activeTabIndex) {
+            0 -> {
+                homePanel.visibility = View.VISIBLE
+                if (isRunning) {
+                    webPrSocial.visibility = if (activeBotWebTab == 1) View.VISIBLE else View.INVISIBLE
+                    webInstagram.visibility = if (activeBotWebTab == 2) View.VISIBLE else View.INVISIBLE
+                } else {
+                    webPrSocial.visibility = View.GONE
+                    webInstagram.visibility = View.GONE
+                }
+                homePanel.bringToFront()
+            }
+            1 -> {
+                homePanel.visibility = View.GONE
+                webPrSocial.visibility = View.VISIBLE
+                webInstagram.visibility = if (isRunning) View.INVISIBLE else View.GONE
+                webPrSocial.bringToFront()
+            }
+            2 -> {
+                homePanel.visibility = View.GONE
+                webInstagram.visibility = View.VISIBLE
+                webPrSocial.visibility = View.INVISIBLE
+                webInstagram.bringToFront()
+            }
+        }
+    }
+
     private fun switchTab(index: Int) {
         activeTabIndex = index
-        homeScroll.visibility = if (index == 0) View.VISIBLE else View.GONE
-        webPrSocial.visibility = if (index == 1) View.VISIBLE else View.GONE
-        webInstagram.visibility = if (index == 2) View.VISIBLE else View.GONE
+
+        if (index == 0) {
+            webPrSocial.clearFocus()
+            webInstagram.clearFocus()
+            hideSoftKeyboard()
+        }
 
         homeBottomAction.visibility = if (index == 0) View.VISIBLE else View.GONE
         compactBottomBar.visibility = if (index == 0) View.GONE else View.VISIBLE
@@ -1443,77 +1825,354 @@ class MainActivity : AppCompatActivity() {
             igLoaded = true
             webInstagram.loadUrl("https://www.instagram.com/accounts/login/")
         }
+
+        syncBackgroundWebViews()
     }
 
-    private fun toggleBotAction() {
-        if (!isRunning) {
-            if (todayCompletedCount >= maxDailyLimit) {
-                lastRawStatus = "Limit harian ($maxDailyLimit) tercapai!"
-                lastStatusIsAlert = true
-                statusText.text = "Status: $lastRawStatus"
-                recordActivity(lastRawStatus, "warn")
-                updateBotStateVisuals()
-                return
+    private fun setBotViewMode(mode: Int, jumpIfRunning: Boolean, announce: Boolean) {
+        val changed = (preferredViewMode != mode) || (isRunning && botViewMode != mode)
+        preferredViewMode = mode
+        botViewMode = mode
+        savePrefs()
+
+        if (isRunning) {
+            if (mode == VIEW_MODE_HOME) {
+                switchTab(0)
+                if (announce && changed) {
+                    recordActivity("Beralih ke mode HOME (layar diam)", "info")
+                    Toast.makeText(this, "Mode HOME: bot tetap jalan di background", Toast.LENGTH_SHORT).show()
+                }
+            } else if (jumpIfRunning) {
+                switchTab(activeBotWebTab)
+                if (announce && changed) {
+                    recordActivity("Beralih ke mode VIEW (lihat proses PR ↔ IG)", "info")
+                    Toast.makeText(this, "Mode VIEW: menampilkan proses PR ↔ IG", Toast.LENGTH_SHORT).show()
+                }
             }
-            isRunning = true
-            lastStatusIsAlert = false
-            lastRawStatus = "Memulai bot Instagram..."
+        }
+        updateBotStateVisuals()
+    }
+
+    private fun initiateBotStart(mode: Int) {
+        if (isRunning) return
+        if (todayCompletedCount >= maxDailyLimit) {
+            lastRawStatus = "Limit harian ($maxDailyLimit) tercapai!"
+            lastStatusIsAlert = true
             statusText.text = "Status: $lastRawStatus"
-            recordActivity("Bot dimulai ($selectedPlatform • Follow)", "info")
-            switchTab(1)
-            pushConfigToWebView()
-            webPrSocial.evaluateJavascript("window.setBotState(true);", null)
+            recordActivity(lastRawStatus, "warn")
             updateBotStateVisuals()
+            return
+        }
+
+        preferredViewMode = mode
+        botViewMode = mode
+        isRunning = true
+        activeBotWebTab = 1
+        lastStatusIsAlert = false
+        pendingPlatform = ""
+        awaitingTasksPageStart = true
+        tasksNavAttemptCount = 0
+        tasksLoadTriggered = false
+        tasksStartToken++
+        val token = tasksStartToken
+        savePrefs()
+
+        val modeLabel = if (mode == VIEW_MODE_HOME) "HOME" else "VIEW"
+        lastRawStatus = "Mode $modeLabel • Membuka halaman Tugas PR.SOCIAL..."
+        statusText.text = "Status: $lastRawStatus"
+        recordActivity("Bot dimulai (Mode $modeLabel) • cek halaman Tugas", "info")
+
+        if (mode == VIEW_MODE_VIEW) {
+            switchTab(1)
         } else {
-            stopBotManually("Bot dihentikan pengguna.")
+            switchTab(0)
+        }
+        updateBotStateVisuals()
+        ensurePrTasksBeforeStart(token)
+    }
+
+    private fun cancelPendingTasksCheck() {
+        pendingTasksRunnable?.let { handler.removeCallbacks(it) }
+        pendingTasksRunnable = null
+    }
+
+    private fun scheduleTasksCheck(token: Int, delayMs: Long) {
+        cancelPendingTasksCheck()
+        val r = Runnable {
+            pendingTasksRunnable = null
+            ensurePrTasksBeforeStart(token)
+        }
+        pendingTasksRunnable = r
+        handler.postDelayed(r, delayMs)
+    }
+
+    /**
+     * Aturan #1: Sebelum bot mulai mengambil tugas, pastikan WebView PR.SOCIAL benar-benar
+     * berada di halaman "Tugas" (/tasks), bukan Beranda / Dompet / Tugas saya.
+     */
+    private fun ensurePrTasksBeforeStart(token: Int) {
+        if (!isRunning || !awaitingTasksPageStart || token != tasksStartToken) return
+
+        val probeJs = """
+            (function() {
+              try {
+                var href = String(location.href || '');
+                if (!/^https?:\/\//i.test(href)) return 'NEED_LOAD:blank';
+                var path = String(location.pathname || '/').toLowerCase();
+                var search = String(location.search || '').toLowerCase();
+                var hash = String(location.hash || '').toLowerCase();
+                var full = path + search + hash;
+
+                if (/\/(login|signin|sign-in|auth|register|signup)(\/|$|\?)/.test(path)) {
+                  return 'NEED_LOGIN';
+                }
+
+                var items = Array.prototype.slice.call(document.querySelectorAll('a, button, [role="tab"], [role="button"]'));
+                function cleanText(el) {
+                  return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                function isVisibleBottomNav(el) {
+                  var r = el.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0 && r.top >= window.innerHeight * 0.55;
+                }
+                function isNavTugas(el) {
+                  if (!isVisibleBottomNav(el)) return false;
+                  var t = cleanText(el);
+                  if (!t || t.indexOf('saya') !== -1 || t.indexOf('my') !== -1) return false;
+                  return t === 'tugas' || /^tugas\s*\d+$/.test(t) || /^\d+\s*tugas$/.test(t);
+                }
+                function isNavTugasSaya(el) {
+                  if (!isVisibleBottomNav(el)) return false;
+                  var t = cleanText(el);
+                  return t.indexOf('tugas saya') !== -1;
+                }
+                function isNavActive(el) {
+                  if (!el) return false;
+                  if (el.getAttribute('aria-current') === 'page') return true;
+                  if (el.getAttribute('aria-selected') === 'true') return true;
+                  var cls = String(el.className || '').toLowerCase();
+                  if (/\b(active|selected|current)\b/.test(cls)) return true;
+                  var nodes = [el].concat(Array.prototype.slice.call(el.querySelectorAll('svg, path, span, div')));
+                  for (var i = 0; i < nodes.length; i++) {
+                    var nd = nodes[i];
+                    var nr = nd.getBoundingClientRect ? nd.getBoundingClientRect() : null;
+                    var nt = (nd.innerText || nd.textContent || '').trim();
+                    if (nr && nr.width > 0 && nr.width < 26 && nr.height < 26 && /^\d+$/.test(nt)) continue;
+                    var cs = window.getComputedStyle(nd);
+                    var bg = cs.backgroundColor || '';
+                    var img = cs.backgroundImage || '';
+                    var fg = cs.color || '';
+                    if (/rgb\(\s*(2[2-5]\d|2[01]\d)\s*,\s*([5-9]\d|1[0-4]\d)\s*,\s*([0-5]?\d)\s*\)/.test(bg)) return true;
+                    if (img && img.indexOf('gradient') !== -1 && /(249|255|234|244|f97|ff6|ff5|ea5)/i.test(img)) return true;
+                    if (/rgb\(\s*(2[2-5]\d)\s*,\s*([5-9]\d|1[0-5]\d)\s*,\s*([0-5]?\d)\s*\)/.test(fg)) return true;
+                  }
+                  return false;
+                }
+
+                var tugasEl = null;
+                var tugasSayaEl = null;
+                for (var j = 0; j < items.length; j++) {
+                  if (!tugasEl && isNavTugas(items[j])) tugasEl = items[j];
+                  if (!tugasSayaEl && isNavTugasSaya(items[j])) tugasSayaEl = items[j];
+                }
+
+                var isMyTasksRoute = /(my[-_]?tasks|tugas[-_]?saya|\/my\b|tab=my|tab=active|tab=completed|completed|history|riwayat|submissions)/.test(full);
+                var isTasksRoute = /^\/tasks\/?$/.test(path) && !isMyTasksRoute;
+                var tugasActive = tugasEl ? isNavActive(tugasEl) : false;
+                var tugasSayaActive = tugasSayaEl ? isNavActive(tugasSayaEl) : false;
+
+                if ((isTasksRoute && !tugasSayaActive) || (tugasActive && !tugasSayaActive && !isMyTasksRoute)) {
+                  return 'READY';
+                }
+
+                if (tugasEl && !tugasActive) {
+                  tugasEl.click();
+                  return 'CLICKED_TUGAS';
+                }
+
+                return 'NEED_LOAD:' + href;
+              } catch (e) {
+                return 'ERR:' + String(e && e.message ? e.message : e);
+              }
+            })()
+        """.trimIndent()
+
+        webPrSocial.evaluateJavascript(probeJs) { raw ->
+            if (!isRunning || !awaitingTasksPageStart || token != tasksStartToken) return@evaluateJavascript
+            val result = raw?.trim()?.removeSurrounding("\"") ?: ""
+
+            when {
+                result == "READY" -> {
+                    startPrBotEngine(token)
+                }
+                result == "NEED_LOGIN" -> {
+                    stopBotManually("Silakan login PR.SOCIAL terlebih dahulu!")
+                    switchTab(1)
+                }
+                result == "CLICKED_TUGAS" -> {
+                    tasksNavAttemptCount++
+                    updateLiveStatus("Menunggu tab Tugas PR.SOCIAL terbuka...")
+                    if (tasksNavAttemptCount <= 2) {
+                        scheduleTasksCheck(token, 700L)
+                    } else if (!tasksLoadTriggered) {
+                        tasksLoadTriggered = true
+                        webPrSocial.loadUrl(PR_TASKS_URL)
+                        scheduleTasksCheck(token, 3200L)
+                    } else if (tasksNavAttemptCount < 8) {
+                        scheduleTasksCheck(token, 1000L)
+                    } else {
+                        stopBotManually("Gagal pindah ke halaman Tugas PR.SOCIAL.")
+                    }
+                }
+                result.startsWith("NEED_LOAD:") || result.startsWith("ERR:") || result.isEmpty() -> {
+                    tasksNavAttemptCount++
+                    if (!tasksLoadTriggered) {
+                        tasksLoadTriggered = true
+                        updateLiveStatus("Membuka https://pr.social/tasks...")
+                        webPrSocial.loadUrl(PR_TASKS_URL)
+                        scheduleTasksCheck(token, 3500L)
+                    } else if (tasksNavAttemptCount < 8) {
+                        updateLiveStatus("Menunggu halaman Tugas siap... ($tasksNavAttemptCount)")
+                        scheduleTasksCheck(token, 1200L)
+                    } else {
+                        stopBotManually("Gagal membuka halaman Tugas PR.SOCIAL. Cek koneksi.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startPrBotEngine(token: Int) {
+        if (!isRunning || token != tasksStartToken) return
+        cancelPendingTasksCheck()
+        awaitingTasksPageStart = false
+
+        webPrSocial.evaluateJavascript("typeof window.setBotState === 'function'") { raw ->
+            if (!isRunning || token != tasksStartToken) return@evaluateJavascript
+            val hasFn = raw?.trim() == "true"
+            if (!hasFn) {
+                injectAssetScript(webPrSocial, "prsocial_bot.js")
+            }
+            pushConfigToWebView()
+            val modeTag = if (botViewMode == VIEW_MODE_HOME) "HOME" else "VIEW"
+            updateLiveStatus("Bot aktif (Mode $modeTag) • mencari tugas...")
+            recordActivity("Halaman Tugas siap • Bot berjalan (Mode $modeTag)", "info")
+            webPrSocial.evaluateJavascript("if (window.setBotState) window.setBotState(true);", null)
+            updateBotStateVisuals()
+        }
+    }
+
+    private fun injectAssetScript(view: WebView, filename: String) {
+        try {
+            val js = assets.open(filename).bufferedReader().use { it.readText() }
+            view.evaluateJavascript(js, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateLiveStatus(msg: String) {
+        lastRawStatus = msg
+        if (::statusText.isInitialized) statusText.text = "Status: $msg"
+        if (::homeStopSubText.isInitialized && isRunning) {
+            val modeLabel = if (botViewMode == VIEW_MODE_HOME) "Mode HOME" else "Mode VIEW"
+            homeStopSubText.text = "$modeLabel • $msg"
         }
     }
 
     private fun pushConfigToWebView() {
         webPrSocial.evaluateJavascript(
-            "window.setBotConfig({ platform: '$selectedPlatform', taskType: '$selectedTaskType', sortBy: '$selectedSortBy' });",
+            "if (window.setBotConfig) window.setBotConfig({ platform: '$selectedPlatform', taskType: '$selectedTaskType', sortBy: '$selectedSortBy' });",
             null
         )
     }
 
     private fun stopBotManually(reason: String) {
+        cancelPendingTasksCheck()
+        tasksStartToken++
+        awaitingTasksPageStart = false
         isRunning = false
         pendingPlatform = ""
+        activeBotWebTab = 1
         lastRawStatus = reason
-        lastStatusIsAlert = Regex("limit|target|gagal|error", RegexOption.IGNORE_CASE).containsMatchIn(reason)
-        statusText.text = "Status: $reason"
+        lastStatusIsAlert = Regex("limit|target|gagal|error|login", RegexOption.IGNORE_CASE).containsMatchIn(reason)
+        if (::statusText.isInitialized) statusText.text = "Status: $reason"
         recordActivity(reason, if (lastStatusIsAlert) "warn" else "info")
-        webPrSocial.evaluateJavascript("window.setBotState(false);", null)
+        webPrSocial.evaluateJavascript("if (window.setBotState) window.setBotState(false);", null)
+        syncBackgroundWebViews()
         updateBotStateVisuals()
+    }
+
+    private fun applyModePillStyle(
+        container: LinearLayout,
+        icon: VectorIconView,
+        label: TextView,
+        active: Boolean,
+        isViewPill: Boolean
+    ) {
+        if (active) {
+            val colors = if (isViewPill) {
+                intArrayOf(Color.parseColor("#D946EF"), Color.parseColor("#7C3AED"), Color.parseColor("#06B6D4"))
+            } else {
+                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+            }
+            container.background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                colors
+            ).apply { cornerRadius = dpf(10f) }
+            icon.setTint(Color.WHITE)
+            label.setTextColor(Color.WHITE)
+        } else {
+            container.background = GradientDrawable().apply {
+                cornerRadius = dpf(10f)
+                setColor(Color.parseColor("#1A1E38"))
+                setStroke(dp(1f), Color.parseColor("#2A3056"))
+            }
+            icon.setTint(Color.parseColor("#9AA1C4"))
+            label.setTextColor(Color.parseColor("#9AA1C4"))
+        }
     }
 
     private fun updateBotStateVisuals() {
         if (!::botStatusValueText.isInitialized) return
         platformValueText.text = selectedPlatform
 
+        val activeMode = if (isRunning) botViewMode else preferredViewMode
+        val isHomeMode = activeMode == VIEW_MODE_HOME
+
+        // Mode switcher pills (HOME bottom + PR/IG compact bar)
+        if (::homeModeHomePill.isInitialized) {
+            applyModePillStyle(homeModeHomePill, homeModeHomeIcon, homeModeHomeLabel, isHomeMode, isViewPill = false)
+            applyModePillStyle(homeModeViewPill, homeModeViewIcon, homeModeViewLabel, !isHomeMode, isViewPill = true)
+        }
+        if (::compactModeHomeBtn.isInitialized) {
+            applyModePillStyle(compactModeHomeBtn, compactModeHomeIcon, compactModeHomeLabel, isHomeMode, isViewPill = false)
+            applyModePillStyle(compactModeViewBtn, compactModeViewIcon, compactModeViewLabel, !isHomeMode, isViewPill = true)
+            compactModeHintText.text = if (isHomeMode) "Diam di Home" else "Live PR ↔ IG"
+            compactModeHintText.setTextColor(
+                Color.parseColor(if (isHomeMode) "#A5B4FC" else "#67E8F9")
+            )
+        }
+
         if (isRunning) {
+            homeDualStartRow.visibility = View.GONE
+            homeRunningPanel.visibility = View.VISIBLE
+
+            val modeLabel = if (isHomeMode) "HOME" else "VIEW"
             readyPillBg.setColor(Color.parseColor("#11263F"))
-            readyPillBg.setStroke(dp(1f), Color.parseColor("#7700CFFF"))
-            (readyDot.background as? GradientDrawable)?.setColor(Color.parseColor("#00CFFF"))
+            readyPillBg.setStroke(dp(1f), Color.parseColor(if (isHomeMode) "#778B2CFF" else "#7700CFFF"))
+            (readyDot.background as? GradientDrawable)?.setColor(
+                Color.parseColor(if (isHomeMode) "#A855F7" else "#00CFFF")
+            )
             readyText.text = "Running"
-            readyText.setTextColor(Color.parseColor("#47E1FF"))
+            readyText.setTextColor(Color.parseColor(if (isHomeMode) "#D8B4FE" else "#47E1FF"))
 
             botStatusValueText.text = "Running"
-            botStatusValueText.setTextColor(Color.parseColor("#47E1FF"))
-            botStatusSubText.text = "Tap untuk berhenti"
+            botStatusValueText.setTextColor(Color.parseColor(if (isHomeMode) "#C4B5FD" else "#47E1FF"))
+            botStatusSubText.text = "Mode $modeLabel • Tap stop"
             botPlayIconView.setKind("stop", Color.parseColor("#FF5C9E"))
             (botPlayIconView.layoutParams as? FrameLayout.LayoutParams)?.marginStart = 0
 
-            ctaBgDrawable.setFillColors(
-                intArrayOf(
-                    Color.parseColor("#E11D48"),
-                    Color.parseColor("#C026D3"),
-                    Color.parseColor("#7C3AED")
-                )
-            )
-            ctaIconView.setKind("stop", Color.WHITE)
-            ctaTitleText.text = "Hentikan Bot"
-            ctaSubText.text = lastRawStatus
+            homeStopSubText.text = "Mode $modeLabel • $lastRawStatus"
 
             toggleBtn.text = "STOP BOT"
             toggleBtn.background = GradientDrawable(
@@ -1521,6 +2180,9 @@ class MainActivity : AppCompatActivity() {
                 intArrayOf(Color.parseColor("#DC2626"), Color.parseColor("#C026D3"))
             ).apply { cornerRadius = dpf(12f) }
         } else {
+            homeDualStartRow.visibility = View.VISIBLE
+            homeRunningPanel.visibility = View.GONE
+
             val limitReached = todayCompletedCount >= maxDailyLimit
             if (limitReached) {
                 readyPillBg.setColor(Color.parseColor("#332911"))
@@ -1544,21 +2206,13 @@ class MainActivity : AppCompatActivity() {
 
             botStatusValueText.text = "Stopped"
             botStatusValueText.setTextColor(Color.WHITE)
-            botStatusSubText.text = if (limitReached) "Limit harian tercapai" else "Tap untuk mulai"
+            botStatusSubText.text = if (limitReached) {
+                "Limit harian tercapai"
+            } else {
+                "Pilih HOME / VIEW di bawah"
+            }
             botPlayIconView.setKind("play", Color.parseColor("#A594FF"))
             (botPlayIconView.layoutParams as? FrameLayout.LayoutParams)?.marginStart = dp(2f)
-
-            ctaBgDrawable.setFillColors(
-                intArrayOf(
-                    Color.parseColor("#E000FF"),
-                    Color.parseColor("#8B2CFF"),
-                    Color.parseColor("#1769FF"),
-                    Color.parseColor("#00CFFF")
-                )
-            )
-            ctaIconView.setKind("play", Color.WHITE)
-            ctaTitleText.text = "Mulai Bot"
-            ctaSubText.text = "Klik untuk memulai tugas otomatis"
 
             toggleBtn.text = "MULAI BOT"
             toggleBtn.background = GradientDrawable(
@@ -1576,6 +2230,8 @@ class MainActivity : AppCompatActivity() {
         selectedTaskType = "Follow"
         selectedSortBy = prefs.getString("sort_by", "Bayaran tertinggi") ?: "Bayaran tertinggi"
         maxDailyLimit = prefs.getInt("max_daily_limit", 150)
+        preferredViewMode = prefs.getInt("preferred_view_mode", VIEW_MODE_HOME)
+        botViewMode = preferredViewMode
         todayCompletedCount = if (prefs.getString("last_date", todayKey) == todayKey) prefs.getInt("today_count", 0) else 0
         savePrefs()
     }
@@ -1589,6 +2245,7 @@ class MainActivity : AppCompatActivity() {
             .putString("sort_by", selectedSortBy)
             .putInt("max_daily_limit", maxDailyLimit)
             .putInt("today_count", todayCompletedCount)
+            .putInt("preferred_view_mode", preferredViewMode)
             .apply()
     }
 
@@ -1703,18 +2360,24 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
+                if (!url.startsWith("http")) return
                 CookieManager.getInstance().flush()
                 when (type) {
                     "pr" -> {
-                        view.evaluateJavascript(assets.open("prsocial_bot.js").bufferedReader().use { it.readText() }, null)
+                        injectAssetScript(view, "prsocial_bot.js")
                         pushConfigToWebView()
-                        if (isRunning) view.evaluateJavascript("window.setBotState(true);", null)
+                        if (isRunning && awaitingTasksPageStart) {
+                            val token = tasksStartToken
+                            scheduleTasksCheck(token, 950L)
+                        } else if (isRunning) {
+                            view.evaluateJavascript("if (window.setBotState) window.setBotState(true);", null)
+                        }
                     }
                     "instagram" -> {
-                        view.evaluateJavascript(assets.open("instagram_bot.js").bufferedReader().use { it.readText() }, null)
+                        injectAssetScript(view, "instagram_bot.js")
                         if (pendingPlatform == "instagram" && isRunning) {
                             pendingPlatform = ""
-                            view.evaluateJavascript("window.executeInstagramAction('$pendingActionType');", null)
+                            view.evaluateJavascript("if (window.executeInstagramAction) window.executeInstagramAction('$pendingActionType');", null)
                         }
                     }
                 }
@@ -1725,8 +2388,7 @@ class MainActivity : AppCompatActivity() {
     inner class BotJsBridge {
         @JavascriptInterface fun logStatus(msg: String) {
             runOnUiThread {
-                lastRawStatus = msg
-                if (::statusText.isInitialized) statusText.text = "Status: $msg"
+                updateLiveStatus(msg)
                 val isWarn = Regex("gagal|error|dilewati|limit|penuh|sibuk", RegexOption.IGNORE_CASE).containsMatchIn(msg)
                 val shouldLog = isRunning || Regex("selesai|gagal|error|dilewati|limit|dihentikan|tercapai", RegexOption.IGNORE_CASE).containsMatchIn(msg)
                 if (shouldLog) {
@@ -1737,7 +2399,6 @@ class MainActivity : AppCompatActivity() {
                         else "info"
                     )
                 }
-                if (isRunning && ::ctaSubText.isInitialized) ctaSubText.text = msg
             }
         }
 
@@ -1761,7 +2422,12 @@ class MainActivity : AppCompatActivity() {
                 when (platform) {
                     "instagram" -> {
                         igLoaded = true
-                        switchTab(2)
+                        activeBotWebTab = 2
+                        if (botViewMode == VIEW_MODE_VIEW) {
+                            switchTab(2)
+                        } else {
+                            syncBackgroundWebViews()
+                        }
                         webInstagram.loadUrl(url)
                     }
                 }
@@ -1770,8 +2436,13 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface fun onSocialActionDone(success: Boolean) {
             runOnUiThread {
-                switchTab(1)
-                webPrSocial.evaluateJavascript("window.onSocialFinished($success);", null)
+                activeBotWebTab = 1
+                if (isRunning && botViewMode == VIEW_MODE_VIEW) {
+                    switchTab(1)
+                } else {
+                    syncBackgroundWebViews()
+                }
+                webPrSocial.evaluateJavascript("if (window.onSocialFinished) window.onSocialFinished($success);", null)
             }
         }
     }
@@ -1779,9 +2450,9 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            webPrSocial.visibility == View.VISIBLE && webPrSocial.canGoBack() -> webPrSocial.goBack()
-            webInstagram.visibility == View.VISIBLE && webInstagram.canGoBack() -> webInstagram.goBack()
-            homeScroll.visibility != View.VISIBLE -> switchTab(0)
+            activeTabIndex == 1 && webPrSocial.canGoBack() -> webPrSocial.goBack()
+            activeTabIndex == 2 && webInstagram.canGoBack() -> webInstagram.goBack()
+            activeTabIndex != 0 -> onTopHomeTabClicked()
             else -> super.onBackPressed()
         }
     }
@@ -1960,11 +2631,6 @@ class MainActivity : AppCompatActivity() {
         private val rect = RectF()
         private val clipPath = Path()
 
-        fun setFillColors(colors: IntArray) {
-            fillColors = colors
-            invalidateSelf()
-        }
-
         override fun draw(canvas: Canvas) {
             val w = bounds.width().toFloat()
             val h = bounds.height().toFloat()
@@ -2130,6 +2796,21 @@ class MainActivity : AppCompatActivity() {
                     path.close()
                     canvas.drawPath(path, paint)
                 }
+                "eye" -> {
+                    paint.style = Paint.Style.STROKE
+                    paint.color = tint
+                    paint.strokeWidth = min(w, h) * 0.12f
+                    paint.strokeCap = Paint.Cap.ROUND
+                    paint.strokeJoin = Paint.Join.ROUND
+                    path.moveTo(w * 0.08f, h * 0.50f)
+                    path.quadTo(w * 0.50f, h * 0.06f, w * 0.92f, h * 0.50f)
+                    path.quadTo(w * 0.50f, h * 0.94f, w * 0.08f, h * 0.50f)
+                    path.close()
+                    canvas.drawPath(path, paint)
+
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(w * 0.50f, h * 0.50f, min(w, h) * 0.17f, paint)
+                }
                 "pr" -> {
                     val scale = min(w / 100f, h / 56f)
                     canvas.save()
@@ -2143,7 +2824,6 @@ class MainActivity : AppCompatActivity() {
                         intArrayOf(Color.WHITE, Color.parseColor("#E6EEFF")),
                         null, Shader.TileMode.CLAMP
                     )
-                    // Clean slanted bold P with tight counter
                     val pPath = Path().apply {
                         fillType = Path.FillType.EVEN_ODD
                         moveTo(-38f, -21f)
@@ -2153,14 +2833,12 @@ class MainActivity : AppCompatActivity() {
                         lineTo(-27f, 21f)
                         lineTo(-38f, 21f)
                         close()
-                        // Counter hole inside P
                         moveTo(-27f, -12.5f)
                         lineTo(-15.5f, -12.5f)
                         cubicTo(-9.5f, -12.5f, -9.5f, -4.5f, -15.5f, -4.5f)
                         lineTo(-27f, -4.5f)
                         close()
                     }
-                    // Clean slanted bold R right beside P with sweeping leg
                     val rPath = Path().apply {
                         fillType = Path.FillType.EVEN_ODD
                         moveTo(2f, -21f)
@@ -2173,7 +2851,6 @@ class MainActivity : AppCompatActivity() {
                         lineTo(13f, 21f)
                         lineTo(2f, 21f)
                         close()
-                        // Counter hole inside R
                         moveTo(13f, -12.5f)
                         lineTo(23.5f, -12.5f)
                         cubicTo(29.5f, -12.5f, 29.5f, -4.5f, 23.5f, -4.5f)
