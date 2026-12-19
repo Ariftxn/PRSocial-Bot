@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity() {
         private const val VIEW_MODE_VIEW = 1
         private const val PR_TASKS_URL = "https://pr.social/tasks"
         private const val MAX_HOME_URL = "https://web.max.ru/"
-        private const val APP_VERSION_LABEL = "v1.2.0-max"
+        private const val APP_VERSION_LABEL = "v1.2.1-max"
         private const val FILE_CHOOSER_REQ = 4401
     }
 
