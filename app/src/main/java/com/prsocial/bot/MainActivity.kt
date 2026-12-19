@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity() {
         private const val VIEW_MODE_VIEW = 1
         private const val PR_TASKS_URL = "https://pr.social/tasks"
         private const val MAX_HOME_URL = "https://web.max.ru/"
-        private const val APP_VERSION_LABEL = "v1.2.2-max"
+        private const val APP_VERSION_LABEL = "v1.2.3-max"
         private const val FILE_CHOOSER_REQ = 4401
     }
 
@@ -2252,7 +2252,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun captureViaPixelCopy(view: WebView, restoreHomeAfter: Boolean) {
+    private fun captureViaPixelCopy(view: WebView, restoreHomeAfter: Boolean, retriesLeft: Int = 2) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || view.width <= 0 || view.height <= 0 || window.decorView.width <= 1 || window.decorView.height <= 1) {
             val fallback = captureByCanvasDraw(view)
             if (restoreHomeAfter) syncBackgroundWebViews()
@@ -2271,14 +2271,28 @@ class MainActivity : AppCompatActivity() {
             val bmp = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
 
             PixelCopy.request(window, rect, bmp, { copyResult ->
-                if (restoreHomeAfter) {
-                    syncBackgroundWebViews()
-                }
                 if (copyResult == PixelCopy.SUCCESS && !isBitmapMostlyUniform(bmp)) {
+                    if (restoreHomeAfter) {
+                        syncBackgroundWebViews()
+                    }
                     saveProofBitmapAndFinish(bmp)
                 } else {
                     bmp.recycle()
-                    saveProofBitmapAndFinish(captureByCanvasDraw(view))
+                    if (retriesLeft > 0 && isRunning) {
+                        handler.postDelayed({
+                            if (!isRunning) {
+                                isCapturingProof = false
+                                if (restoreHomeAfter) syncBackgroundWebViews()
+                                return@postDelayed
+                            }
+                            captureViaPixelCopy(view, restoreHomeAfter, retriesLeft - 1)
+                        }, 260L)
+                    } else {
+                        if (restoreHomeAfter) {
+                            syncBackgroundWebViews()
+                        }
+                        saveProofBitmapAndFinish(captureByCanvasDraw(view))
+                    }
                 }
             }, handler)
         } catch (_: Throwable) {
@@ -2294,27 +2308,28 @@ class MainActivity : AppCompatActivity() {
         updateLiveStatus("Mengambil tangkapan layar bukti MAX...")
 
         if (activeTabIndex == 2 && webMax.visibility == View.VISIBLE) {
-            // VIEW mode: langsung PixelCopy frame GPU tajam tanpa flicker
-            captureViaPixelCopy(webMax, restoreHomeAfter = false)
+            // VIEW mode: langsung PixelCopy 1:1 frame GPU tajam tanpa flicker
+            webMax.invalidate()
+            handler.postDelayed({
+                if (!isRunning) {
+                    isCapturingProof = false
+                    return@postDelayed
+                }
+                captureViaPixelCopy(webMax, restoreHomeAfter = false, retriesLeft = 2)
+            }, 120L)
         } else {
-            // HOME mode: coba draw(canvas) diam-diam dulu (tanpa kedipan layar)
-            val softBmp = captureByCanvasDraw(webMax)
-            if (softBmp != null && !isBitmapMostlyUniform(softBmp)) {
-                saveProofBitmapAndFinish(softBmp)
-            } else {
-                softBmp?.recycle()
-                // Fallback hardware-accelerated: tampilkan webMax sesaat (~280ms) agar PixelCopy menangkap gambar asli
-                webMax.visibility = View.VISIBLE
-                webMax.bringToFront()
-                handler.postDelayed({
-                    if (!isRunning) {
-                        isCapturingProof = false
-                        syncBackgroundWebViews()
-                        return@postDelayed
-                    }
-                    captureViaPixelCopy(webMax, restoreHomeAfter = true)
-                }, 280L)
-            }
+            // HOME mode: tampilkan webMax sesaat agar PixelCopy menangkap 1:1 penuh (hindari bug zoom draw(canvas))
+            webMax.visibility = View.VISIBLE
+            webMax.bringToFront()
+            webMax.invalidate()
+            handler.postDelayed({
+                if (!isRunning) {
+                    isCapturingProof = false
+                    syncBackgroundWebViews()
+                    return@postDelayed
+                }
+                captureViaPixelCopy(webMax, restoreHomeAfter = true, retriesLeft = 2)
+            }, 380L)
         }
     }
 
