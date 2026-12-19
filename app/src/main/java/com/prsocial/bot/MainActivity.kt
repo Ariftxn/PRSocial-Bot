@@ -1,25 +1,32 @@
 package com.prsocial.bot
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -29,11 +36,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : AppCompatActivity() {
@@ -42,7 +53,9 @@ class MainActivity : AppCompatActivity() {
         private const val VIEW_MODE_HOME = 0
         private const val VIEW_MODE_VIEW = 1
         private const val PR_TASKS_URL = "https://pr.social/tasks"
-        private const val APP_VERSION_LABEL = "v1.1.6-ig"
+        private const val MAX_HOME_URL = "https://web.max.ru/"
+        private const val APP_VERSION_LABEL = "v1.2.0-max"
+        private const val FILE_CHOOSER_REQ = 4401
     }
 
     private data class ActivityEntry(val time: String, val message: String, val type: String)
@@ -51,9 +64,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homePanel: FrameLayout
     private lateinit var homeScroll: ScrollView
     private lateinit var webPrSocial: WebView
-    private lateinit var webInstagram: WebView
+    private lateinit var webMax: WebView
 
-    // Shared status / compact bar views (PR & IG tabs)
+    // Shared status / compact bar views (PR & MAX tabs)
     private lateinit var statusText: TextView
     private lateinit var counterText: TextView
     private lateinit var toggleBtn: Button
@@ -68,15 +81,15 @@ class MainActivity : AppCompatActivity() {
     // Top Navigation views
     private lateinit var tabHomeBtn: View
     private lateinit var tabPrBtn: View
-    private lateinit var tabIgBtn: View
+    private lateinit var tabMaxBtn: View
     private lateinit var tabDivLeft: View
     private lateinit var tabDivRight: View
     private lateinit var tabHomeLabel: TextView
     private lateinit var tabPrLabel: TextView
-    private lateinit var tabIgLabel: TextView
+    private lateinit var tabMaxLabel: TextView
     private lateinit var tabHomeIcon: VectorIconView
     private lateinit var tabPrIcon: VectorIconView
-    private lateinit var tabIgIcon: VectorIconView
+    private lateinit var tabMaxIcon: VectorIconView
 
     // Settings controls
     private lateinit var limitInput: EditText
@@ -118,7 +131,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingTasksRunnable: Runnable? = null
 
     private var activeTabIndex = 0
-    private var activeBotWebTab = 1 // 1 = PR, 2 = IG
+    private var activeBotWebTab = 1 // 1 = PR, 2 = MAX
     private var botViewMode = VIEW_MODE_HOME
     private var preferredViewMode = VIEW_MODE_HOME
 
@@ -127,15 +140,23 @@ class MainActivity : AppCompatActivity() {
     private var tasksNavAttemptCount = 0
     private var tasksLoadTriggered = false
     private var tasksStartToken = 0
+    private var isCapturingProof = false
 
     private var pendingPlatform = ""
-    private var pendingActionType = "follow"
-    private var igLoaded = false
-    private var lastRawStatus = "Siap (Mode Hemat RAM Aktif)"
+    private var pendingActionType = "join"
+    private var pendingMaxUrl = ""
+    private var maxLoaded = false
+    private var lastRawStatus = "Siap (Mode MAX + Auto Screenshot)"
     private var lastStatusIsAlert = false
 
-    private var selectedPlatform = "Instagram"
-    private var selectedTaskType = "Follow"
+    // Screenshot proof & upload chooser state
+    private var pendingProofFile: File? = null
+    private var pendingProofBase64: String? = null
+    private var pendingProofName: String = "max_proof.jpg"
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private var selectedPlatform = "MAX"
+    private var selectedTaskType = "Gabung Saluran"
     private var selectedSortBy = "Bayaran tertinggi"
     private var maxDailyLimit = 150
     private var todayCompletedCount = 0
@@ -144,6 +165,11 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Wajib sebelum setContentView agar fallback draw(canvas) dapat menangkap halaman penuh WebView
+        try {
+            WebView.enableSlowWholeDocumentDraw()
+        } catch (_: Throwable) {
+        }
         supportActionBar?.hide()
         window.statusBarColor = Color.parseColor("#0B0D1E")
         window.navigationBarColor = Color.parseColor("#070713")
@@ -178,7 +204,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Pre-build preserved settings controls so lateinit refs are always ready
         buildSettingsPanel()
 
         webPrSocial = createConfiguredWebView("pr").apply {
@@ -188,7 +213,7 @@ class MainActivity : AppCompatActivity() {
             )
             visibility = View.GONE
         }
-        webInstagram = createConfiguredWebView("instagram").apply {
+        webMax = createConfiguredWebView("max").apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -196,7 +221,6 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        // Opaque wrapper guarantees background WebViews stay full-size & hidden underneath HOME
         homeScroll = buildHomeDashboard()
         homePanel = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -210,7 +234,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         contentContainer.addView(webPrSocial)
-        contentContainer.addView(webInstagram)
+        contentContainer.addView(webMax)
         contentContainer.addView(homePanel)
 
         val bottomHost = FrameLayout(this).apply {
@@ -241,8 +265,30 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelPendingTasksCheck()
+        clearStoredProof()
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == FILE_CHOOSER_REQ) {
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb != null) {
+                val results = try {
+                    WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                } catch (_: Exception) {
+                    if (resultCode == Activity.RESULT_OK && data?.data != null) {
+                        arrayOf(data.data!!)
+                    } else null
+                }
+                cb.onReceiveValue(results)
+            }
+        }
     }
 
     private fun buildTopNavigation(): FrameLayout {
@@ -287,22 +333,21 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#2A2E52"))
         }
 
-        val igParts = createNavTabItem("IG", "ig") { switchTab(2) }
-        tabIgBtn = igParts.container
-        tabIgIcon = igParts.icon
-        tabIgLabel = igParts.label
+        val maxParts = createNavTabItem("MAX", "max") { switchTab(2) }
+        tabMaxBtn = maxParts.container
+        tabMaxIcon = maxParts.icon
+        tabMaxLabel = maxParts.label
 
         row.addView(tabHomeBtn)
         row.addView(tabDivLeft)
         row.addView(tabPrBtn)
         row.addView(tabDivRight)
-        row.addView(tabIgBtn)
+        row.addView(tabMaxBtn)
         outer.addView(row)
         return outer
     }
 
     private fun onTopHomeTabClicked() {
-        // Aturan #4: ketika bot sedang berjalan (mode VIEW), klik tombol HOME mengunci bot di mode HOME
         if (isRunning && botViewMode != VIEW_MODE_HOME) {
             setBotViewMode(VIEW_MODE_HOME, jumpIfRunning = false, announce = true)
         } else {
@@ -324,7 +369,7 @@ class MainActivity : AppCompatActivity() {
         }
         val icon = VectorIconView(this, iconKind).apply {
             val w = if (iconKind == "pr") dp(36f) else dp(23f)
-            val h = if (iconKind == "pr") dp(23f) else dp(23f)
+            val h = dp(23f)
             layoutParams = LinearLayout.LayoutParams(w, h)
         }
         val lbl = TextView(this).apply {
@@ -391,9 +436,9 @@ class MainActivity : AppCompatActivity() {
             this,
             "SOCIAL",
             intArrayOf(
-                Color.parseColor("#B855FF"),
-                Color.parseColor("#8B2CFF"),
-                Color.parseColor("#6E7CFF")
+                Color.parseColor("#38BDF8"),
+                Color.parseColor("#2563EB"),
+                Color.parseColor("#8B2CFF")
             )
         ).apply {
             textSize = 21.5f
@@ -405,7 +450,7 @@ class MainActivity : AppCompatActivity() {
         titleLine.addView(socialTitle)
 
         val subtitle = TextView(this).apply {
-            text = "Automation Dashboard"
+            text = "MAX Auto-Join & Screenshot Proof"
             setTextColor(Color.parseColor("#A6AAC5"))
             textSize = 11.5f
             maxLines = 1
@@ -484,7 +529,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.01f
         })
         welcomeCol.addView(TextView(this).apply {
-            text = "Kelola aktivitas Anda dengan mudah dan efisien."
+            text = "Otomasi Gabung MAX + tangkapan layar bukti."
             setTextColor(Color.parseColor("#A6AAC5"))
             textSize = 13f
             setPadding(0, dp(3f), 0, 0)
@@ -493,14 +538,14 @@ class MainActivity : AppCompatActivity() {
 
         // Bot Status Card
         val statusCardBg = GradientCardDrawable(
-            fillColors = intArrayOf(Color.parseColor("#181938"), Color.parseColor("#0F1228"), Color.parseColor("#0F1836")),
-            borderColors = intArrayOf(Color.parseColor("#5F7CFF"), Color.parseColor("#8B2CFF"), Color.parseColor("#1E6BFF"), Color.parseColor("#00CFFF")),
+            fillColors = intArrayOf(Color.parseColor("#151C3C"), Color.parseColor("#0F1228"), Color.parseColor("#0E1D3B")),
+            borderColors = intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#2563EB"), Color.parseColor("#8B2CFF"), Color.parseColor("#00CFFF")),
             radiusPx = dpf(20f),
             strokePx = dpf(1.3f),
             glowPadPx = dpf(4f),
-            glowLeftColor = Color.parseColor("#308B2CFF"),
+            glowLeftColor = Color.parseColor("#300077FF"),
             glowRightColor = Color.parseColor("#2A00CFFF"),
-            waveColorA = Color.parseColor("#148B2CFF"),
+            waveColorA = Color.parseColor("#160077FF"),
             waveColorB = Color.parseColor("#1200CFFF"),
             drawWaves = true
         )
@@ -527,20 +572,20 @@ class MainActivity : AppCompatActivity() {
         }
         botPlayCircleBg = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            intArrayOf(Color.parseColor("#26224F"), Color.parseColor("#191A3A"))
+            intArrayOf(Color.parseColor("#1E335C"), Color.parseColor("#141F3D"))
         ).apply {
             shape = GradientDrawable.OVAL
-            setStroke(dp(1.5f), Color.parseColor("#6B5BFF"))
+            setStroke(dp(1.5f), Color.parseColor("#38BDF8"))
         }
         val playGlowWrap = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(54f), dp(54f))
-            background = SoftCircleGlowDrawable(Color.parseColor("#448B2CFF"))
+            background = SoftCircleGlowDrawable(Color.parseColor("#440077FF"))
         }
         val playBtn = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(dp(45f), dp(45f), Gravity.CENTER)
             background = makeRipple(botPlayCircleBg, 999f)
         }
-        botPlayIconView = VectorIconView(this, "play", Color.parseColor("#A594FF")).apply {
+        botPlayIconView = VectorIconView(this, "play", Color.parseColor("#7DD3FC")).apply {
             layoutParams = FrameLayout.LayoutParams(dp(17f), dp(17f), Gravity.CENTER).apply {
                 marginStart = dp(2f)
             }
@@ -570,7 +615,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(1f), 0, 0)
         }
         botStatusSubText = TextView(this).apply {
-            text = "Tap untuk mulai"
+            text = "Pilih HOME / VIEW"
             setTextColor(Color.parseColor("#9298BA"))
             textSize = 10.5f
             maxLines = 1
@@ -601,13 +646,13 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             setOnClickListener { showSettingsDialog() }
         }
-        val usersIcon = VectorIconView(this, "users", Color.WHITE).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(30f), dp(24f))
+        val maxMiniIcon = VectorIconView(this, "max").apply {
+            layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f))
         }
         val platTextCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(7f)
+                marginStart = dp(8f)
             }
         }
         platTextCol.addView(TextView(this).apply {
@@ -634,12 +679,12 @@ class MainActivity : AppCompatActivity() {
             }
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#E000FF"), Color.parseColor("#00CFFF"))
+                intArrayOf(Color.parseColor("#00CFFF"), Color.parseColor("#2563EB"), Color.parseColor("#8B2CFF"))
             ).apply { cornerRadius = dpf(999f) }
         }
         platTextCol.addView(platformValueText)
         platTextCol.addView(platUnderline)
-        statusRight.addView(usersIcon)
+        statusRight.addView(maxMiniIcon)
         statusRight.addView(platTextCol)
 
         statusCard.addView(statusLeft)
@@ -647,7 +692,7 @@ class MainActivity : AppCompatActivity() {
         statusCard.addView(statusRight)
         container.addView(statusCard)
 
-        // Platform Cards
+        // Platform Cards: MAX & PR
         val cardsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
@@ -657,40 +702,40 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8f) }
         }
 
-        val igCardBg = GradientCardDrawable(
-            fillColors = intArrayOf(Color.parseColor("#2A0F35"), Color.parseColor("#130C22"), Color.parseColor("#160D28")),
-            borderColors = intArrayOf(Color.parseColor("#FF2D9A"), Color.parseColor("#A855F7"), Color.parseColor("#3F1F56")),
+        val maxCardBg = GradientCardDrawable(
+            fillColors = intArrayOf(Color.parseColor("#0A2A5C"), Color.parseColor("#0A132C"), Color.parseColor("#0C1E44")),
+            borderColors = intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0077FF"), Color.parseColor("#1E3A7A")),
             radiusPx = dpf(20f),
             strokePx = dpf(1.3f),
             glowPadPx = dpf(4f),
-            glowLeftColor = Color.parseColor("#2CFF2D9A"),
-            glowRightColor = Color.parseColor("#1C8B2CFF"),
-            waveColorA = Color.parseColor("#30FF2D9A"),
-            waveColorB = Color.parseColor("#248B2CFF"),
+            glowLeftColor = Color.parseColor("#300095FF"),
+            glowRightColor = Color.parseColor("#2400CFFF"),
+            waveColorA = Color.parseColor("#300077FF"),
+            waveColorB = Color.parseColor("#2400CFFF"),
             drawWaves = true
         )
-        val igCard = buildPlatformCard(
-            bg = igCardBg,
-            iconKind = "ig",
+        val maxCard = buildPlatformCard(
+            bg = maxCardBg,
+            iconKind = "max",
             iconW = 48f,
             iconH = 48f,
-            title = "Instagram",
-            desc = "Kelola akun\nInstagram Anda",
-            arrowFill = "#2A163A",
-            arrowStroke = "#733A85"
+            title = "MAX",
+            desc = "Login & cek channel\nweb.max.ru Anda",
+            arrowFill = "#102C59",
+            arrowStroke = "#2B68C4"
         ) { switchTab(2) }
-        (igCard.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3f)
+        (maxCard.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3f)
 
         val prCardBg = GradientCardDrawable(
-            fillColors = intArrayOf(Color.parseColor("#0D234A"), Color.parseColor("#0A1026"), Color.parseColor("#0D1536")),
-            borderColors = intArrayOf(Color.parseColor("#00CFFF"), Color.parseColor("#1769FF"), Color.parseColor("#1E3160")),
+            fillColors = intArrayOf(Color.parseColor("#221242"), Color.parseColor("#0D0D26"), Color.parseColor("#161038")),
+            borderColors = intArrayOf(Color.parseColor("#A855F7"), Color.parseColor("#6366F1"), Color.parseColor("#2C2458")),
             radiusPx = dpf(20f),
             strokePx = dpf(1.3f),
             glowPadPx = dpf(4f),
-            glowLeftColor = Color.parseColor("#2A00CFFF"),
-            glowRightColor = Color.parseColor("#221769FF"),
-            waveColorA = Color.parseColor("#2A00CFFF"),
-            waveColorB = Color.parseColor("#241769FF"),
+            glowLeftColor = Color.parseColor("#2A8B2CFF"),
+            glowRightColor = Color.parseColor("#206366F1"),
+            waveColorA = Color.parseColor("#288B2CFF"),
+            waveColorB = Color.parseColor("#206366F1"),
             drawWaves = true
         )
         val prCard = buildPlatformCard(
@@ -699,13 +744,13 @@ class MainActivity : AppCompatActivity() {
             iconW = 60f,
             iconH = 40f,
             title = "PR",
-            desc = "Kelola tugas\nPR.SOCIAL",
-            arrowFill = "#122647",
-            arrowStroke = "#2D5690"
+            desc = "Kelola filter & tugas\nPR.SOCIAL",
+            arrowFill = "#24184B",
+            arrowStroke = "#6547B0"
         ) { switchTab(1) }
         (prCard.layoutParams as LinearLayout.LayoutParams).marginStart = dp(3f)
 
-        cardsRow.addView(igCard)
+        cardsRow.addView(maxCard)
         cardsRow.addView(prCard)
         container.addView(cardsRow)
 
@@ -951,7 +996,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#0A0B1B"))
         }
 
-        // State 1 (Stopped): Dual Mulai Mode Buttons — HOME (Background) & VIEW (Live PR <-> IG)
+        // State 1 (Stopped): Dual Mulai Mode Buttons — HOME & VIEW
         homeDualStartRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -967,7 +1012,7 @@ class MainActivity : AppCompatActivity() {
             iconKind = "home",
             fillColors = intArrayOf(
                 Color.parseColor("#7C3AED"),
-                Color.parseColor("#4F46E5"),
+                Color.parseColor("#3B82F6"),
                 Color.parseColor("#1D4ED8")
             ),
             glowLeft = Color.parseColor("#487C3AED"),
@@ -979,15 +1024,15 @@ class MainActivity : AppCompatActivity() {
 
         val startViewBtn = buildDualStartButton(
             title = "VIEW",
-            subtitle = "Mulai • Lihat PR ↔ IG",
+            subtitle = "Mulai • Lihat PR ↔ MAX",
             iconKind = "eye",
             fillColors = intArrayOf(
-                Color.parseColor("#D946EF"),
-                Color.parseColor("#7C3AED"),
-                Color.parseColor("#06B6D4")
+                Color.parseColor("#0EA5E9"),
+                Color.parseColor("#2563EB"),
+                Color.parseColor("#8B2CFF")
             ),
-            glowLeft = Color.parseColor("#48D946EF"),
-            glowRight = Color.parseColor("#4806B6D4")
+            glowLeft = Color.parseColor("#480EA5E9"),
+            glowRight = Color.parseColor("#488B2CFF")
         ) {
             initiateBotStart(VIEW_MODE_VIEW)
         }
@@ -1239,7 +1284,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Mini mode row (HOME / VIEW) right inside PR & IG tabs too
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1292,7 +1336,6 @@ class MainActivity : AppCompatActivity() {
         modeRow.addView(compactModeViewBtn)
         modeRow.addView(compactModeHintText)
 
-        // Status + MULAI/STOP row
         val mainRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1328,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+                intArrayOf(Color.parseColor("#0EA5E9"), Color.parseColor("#2563EB"))
             ).apply { cornerRadius = dpf(12f) }
             setOnClickListener {
                 if (!isRunning) initiateBotStart(preferredViewMode) else stopBotManually("Bot dihentikan pengguna.")
@@ -1360,17 +1403,17 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         settingsCardView.addView(TextView(this).apply {
-            text = "Mode Instagram Only (Follow otomatis) • $APP_VERSION_LABEL"
+            text = "Mode MAX Only (Join + Auto Screenshot Proof) • $APP_VERSION_LABEL"
             setTextColor(Color.parseColor("#A6AAC5"))
             textSize = 12f
             setPadding(0, dp(2f), 0, dp(10f))
         })
 
         settingsCardView.addView(createSectionLabel("1. Platform Target"))
-        settingsCardView.addView(createReadOnlyBadge("Instagram (Only)"))
+        settingsCardView.addView(createReadOnlyBadge("MAX (max.ru / web.max.ru)"))
 
-        settingsCardView.addView(createSectionLabel("2. Jenis Tugas"))
-        settingsCardView.addView(createReadOnlyBadge("Follow (Otomatis)"))
+        settingsCardView.addView(createSectionLabel("2. Sistem Bukti"))
+        settingsCardView.addView(createReadOnlyBadge("Auto Capture (Opsi 2) + Auto Upload"))
 
         settingsCardView.addView(createSectionLabel("3. Urutkan Menurut"))
         val sortItems = listOf("Bayaran tertinggi", "Terbaru")
@@ -1413,7 +1456,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10f), 0, dp(10f))
         }
-        for ((label, value) in listOf("80 (Baru)" to 80, "150 (Aman)" to 150, "200 (Maks)" to 200)) {
+        for ((label, value) in listOf("50 (Baru)" to 50, "100 (Aman)" to 100, "150 (Tinggi)" to 150)) {
             presetRow.addView(Button(this).apply {
                 text = label
                 textSize = 11f
@@ -1482,7 +1525,7 @@ class MainActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(14f) }
                 background = GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+                    intArrayOf(Color.parseColor("#0EA5E9"), Color.parseColor("#2563EB"))
                 ).apply { cornerRadius = dpf(14f) }
             })
         }
@@ -1560,7 +1603,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+                intArrayOf(Color.parseColor("#0EA5E9"), Color.parseColor("#2563EB"))
             ).apply { cornerRadius = dpf(12f) }
             layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f)
             setOnClickListener { dialog.dismiss() }
@@ -1615,7 +1658,7 @@ class MainActivity : AppCompatActivity() {
         val dotColor = when (entry.type) {
             "ok" -> "#00E85A"
             "warn" -> "#FF4D94"
-            else -> "#00CFFF"
+            else -> "#38BDF8"
         }
         row.addView(View(this@MainActivity).apply {
             layoutParams = LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { marginEnd = dp(10f) }
@@ -1688,14 +1731,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateWarningBanner(limit: Int) {
-        if (limit > 200) {
+        if (limit > 150) {
             warningBox.background = createCardDrawable("#451A1A")
             warningBox.setTextColor(Color.parseColor("#FCA5A5"))
-            warningBox.text = "⚠️ PERINGATAN RISIKO TINGGI ($limit/hari):\nMelampaui batas aman harian (150–200/hari) atau kecepatan >20 aksi/jam berisiko memicu Action Block sementara hingga pembatasan akun."
+            warningBox.text = "⚠️ Batas Tinggi ($limit/hari):\nPastikan akun MAX sudah login di tab MAX dan beri jeda wajar agar screenshot & verifikasi berjalan stabil."
         } else {
             warningBox.background = createCardDrawable("#141F36")
             warningBox.setTextColor(Color.parseColor("#CBD5E1"))
-            warningBox.text = "ℹ️ Panduan Batas Aman:\n• Akun lama aktif: 150–200 aksi/hari | Akun baru: 50–100 aksi/hari\n• Kecepatan disarankan ±10–20 aksi/jam (total following IG maks 7.500)."
+            warningBox.text = "ℹ️ Cara kerja Opsi 2 (MAX):\n• Bot memilih filter MAX → klik tugas → buka link max.ru → klik Join → tunggu 'You joined' → potret layar otomatis → unggah bukti → lanjut tugas berikutnya.\n• Mode HOME: jika draw(canvas) kosong pada HP tertentu, tab MAX akan berkedip ±0,3 detik khusus saat PixelCopy mengambil bukti."
         }
     }
 
@@ -1725,15 +1768,11 @@ class MainActivity : AppCompatActivity() {
         currentFocus?.windowToken?.let { imm?.hideSoftInputFromWindow(it, 0) }
     }
 
-    /**
-     * Menjaga ukuran layout WebView tetap penuh (VISIBLE di belakang homePanel buram / INVISIBLE)
-     * agar DOM, getBoundingClientRect, scrollIntoView, dan timer JS tetap bekerja saat mode HOME aktif.
-     */
     private fun syncBackgroundWebViews() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val prio = if (isRunning) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND
             webPrSocial.setRendererPriorityPolicy(prio, false)
-            webInstagram.setRendererPriorityPolicy(prio, false)
+            webMax.setRendererPriorityPolicy(prio, false)
         }
 
         when (activeTabIndex) {
@@ -1741,24 +1780,24 @@ class MainActivity : AppCompatActivity() {
                 homePanel.visibility = View.VISIBLE
                 if (isRunning) {
                     webPrSocial.visibility = if (activeBotWebTab == 1) View.VISIBLE else View.INVISIBLE
-                    webInstagram.visibility = if (activeBotWebTab == 2) View.VISIBLE else View.INVISIBLE
+                    webMax.visibility = if (activeBotWebTab == 2) View.VISIBLE else View.INVISIBLE
                 } else {
                     webPrSocial.visibility = View.GONE
-                    webInstagram.visibility = View.GONE
+                    webMax.visibility = View.GONE
                 }
                 homePanel.bringToFront()
             }
             1 -> {
                 homePanel.visibility = View.GONE
                 webPrSocial.visibility = View.VISIBLE
-                webInstagram.visibility = if (isRunning) View.INVISIBLE else View.GONE
+                webMax.visibility = if (isRunning) View.INVISIBLE else View.GONE
                 webPrSocial.bringToFront()
             }
             2 -> {
                 homePanel.visibility = View.GONE
-                webInstagram.visibility = View.VISIBLE
-                webPrSocial.visibility = View.INVISIBLE
-                webInstagram.bringToFront()
+                webMax.visibility = View.VISIBLE
+                webPrSocial.visibility = if (isRunning) View.INVISIBLE else View.GONE
+                webMax.bringToFront()
             }
         }
     }
@@ -1768,7 +1807,7 @@ class MainActivity : AppCompatActivity() {
 
         if (index == 0) {
             webPrSocial.clearFocus()
-            webInstagram.clearFocus()
+            webMax.clearFocus()
             hideSoftKeyboard()
         }
 
@@ -1780,10 +1819,9 @@ class MainActivity : AppCompatActivity() {
                 colors = intArrayOf(
                     Color.parseColor("#00CFFF"),
                     Color.parseColor("#2A62FF"),
-                    Color.parseColor("#8B2CFF"),
-                    Color.parseColor("#D61CFF")
+                    Color.parseColor("#8B2CFF")
                 ),
-                glowColor = Color.parseColor("#668B2CFF"),
+                glowColor = Color.parseColor("#662563EB"),
                 radiusPx = dpf(20f)
             )
         } else null
@@ -1791,39 +1829,39 @@ class MainActivity : AppCompatActivity() {
         tabPrBtn.background = if (index == 1) {
             TopNavActiveDrawable(
                 colors = intArrayOf(
-                    Color.parseColor("#00CFFF"),
-                    Color.parseColor("#1769FF"),
-                    Color.parseColor("#6C4CFF")
+                    Color.parseColor("#8B2CFF"),
+                    Color.parseColor("#6366F1"),
+                    Color.parseColor("#2563EB")
                 ),
-                glowColor = Color.parseColor("#661769FF"),
+                glowColor = Color.parseColor("#668B2CFF"),
                 radiusPx = dpf(20f)
             )
         } else null
 
-        tabIgBtn.background = if (index == 2) {
+        tabMaxBtn.background = if (index == 2) {
             TopNavActiveDrawable(
                 colors = intArrayOf(
-                    Color.parseColor("#FF2D9A"),
-                    Color.parseColor("#8B2CFF"),
-                    Color.parseColor("#5B21B6")
+                    Color.parseColor("#00CFFF"),
+                    Color.parseColor("#0077FF"),
+                    Color.parseColor("#1D4ED8")
                 ),
-                glowColor = Color.parseColor("#66FF2D9A"),
+                glowColor = Color.parseColor("#660077FF"),
                 radiusPx = dpf(20f)
             )
         } else null
 
         tabHomeLabel.setTextColor(Color.parseColor(if (index == 0) "#FFFFFF" else "#D4D8EE"))
         tabPrLabel.setTextColor(Color.parseColor(if (index == 1) "#FFFFFF" else "#D4D8EE"))
-        tabIgLabel.setTextColor(Color.parseColor(if (index == 2) "#FFFFFF" else "#D4D8EE"))
+        tabMaxLabel.setTextColor(Color.parseColor(if (index == 2) "#FFFFFF" else "#D4D8EE"))
         tabHomeIcon.setTint(Color.parseColor(if (index == 0) "#FFFFFF" else "#D4D8EE"))
         tabPrIcon.setTint(Color.WHITE)
 
         tabDivLeft.visibility = if (index == 0 || index == 1) View.INVISIBLE else View.VISIBLE
         tabDivRight.visibility = if (index == 1 || index == 2) View.INVISIBLE else View.VISIBLE
 
-        if (index == 2 && !igLoaded) {
-            igLoaded = true
-            webInstagram.loadUrl("https://www.instagram.com/accounts/login/")
+        if (index == 2 && !maxLoaded) {
+            maxLoaded = true
+            webMax.loadUrl(MAX_HOME_URL)
         }
 
         syncBackgroundWebViews()
@@ -1845,8 +1883,8 @@ class MainActivity : AppCompatActivity() {
             } else if (jumpIfRunning) {
                 switchTab(activeBotWebTab)
                 if (announce && changed) {
-                    recordActivity("Beralih ke mode VIEW (lihat proses PR ↔ IG)", "info")
-                    Toast.makeText(this, "Mode VIEW: menampilkan proses PR ↔ IG", Toast.LENGTH_SHORT).show()
+                    recordActivity("Beralih ke mode VIEW (lihat PR ↔ MAX)", "info")
+                    Toast.makeText(this, "Mode VIEW: menampilkan proses PR ↔ MAX", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1864,12 +1902,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        clearStoredProof()
         preferredViewMode = mode
         botViewMode = mode
         isRunning = true
         activeBotWebTab = 1
         lastStatusIsAlert = false
         pendingPlatform = ""
+        pendingMaxUrl = ""
         awaitingTasksPageStart = true
         tasksNavAttemptCount = 0
         tasksLoadTriggered = false
@@ -1880,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
         val modeLabel = if (mode == VIEW_MODE_HOME) "HOME" else "VIEW"
         lastRawStatus = "Mode $modeLabel • Membuka halaman Tugas PR.SOCIAL..."
         statusText.text = "Status: $lastRawStatus"
-        recordActivity("Bot dimulai (Mode $modeLabel) • cek halaman Tugas", "info")
+        recordActivity("Bot MAX dimulai (Mode $modeLabel) • cek halaman Tugas", "info")
 
         if (mode == VIEW_MODE_VIEW) {
             switchTab(1)
@@ -1906,10 +1946,6 @@ class MainActivity : AppCompatActivity() {
         handler.postDelayed(r, delayMs)
     }
 
-    /**
-     * Aturan #1: Sebelum bot mulai mengambil tugas, pastikan WebView PR.SOCIAL benar-benar
-     * berada di halaman "Tugas" (/tasks), bukan Beranda / Dompet / Tugas saya.
-     */
     private fun ensurePrTasksBeforeStart(token: Int) {
         if (!isRunning || !awaitingTasksPageStart || token != tasksStartToken) return
 
@@ -2002,9 +2038,7 @@ class MainActivity : AppCompatActivity() {
             val result = raw?.trim()?.removeSurrounding("\"") ?: ""
 
             when {
-                result == "READY" -> {
-                    startPrBotEngine(token)
-                }
+                result == "READY" -> startPrBotEngine(token)
                 result == "NEED_LOGIN" -> {
                     stopBotManually("Silakan login PR.SOCIAL terlebih dahulu!")
                     switchTab(1)
@@ -2049,14 +2083,13 @@ class MainActivity : AppCompatActivity() {
 
         webPrSocial.evaluateJavascript("typeof window.setBotState === 'function'") { raw ->
             if (!isRunning || token != tasksStartToken) return@evaluateJavascript
-            val hasFn = raw?.trim() == "true"
-            if (!hasFn) {
+            if (raw?.trim() != "true") {
                 injectAssetScript(webPrSocial, "prsocial_bot.js")
             }
             pushConfigToWebView()
             val modeTag = if (botViewMode == VIEW_MODE_HOME) "HOME" else "VIEW"
-            updateLiveStatus("Bot aktif (Mode $modeTag) • mencari tugas...")
-            recordActivity("Halaman Tugas siap • Bot berjalan (Mode $modeTag)", "info")
+            updateLiveStatus("Bot MAX aktif (Mode $modeTag) • memilih filter MAX...")
+            recordActivity("Halaman Tugas siap • Bot MAX berjalan ($modeTag)", "info")
             webPrSocial.evaluateJavascript("if (window.setBotState) window.setBotState(true);", null)
             updateBotStateVisuals()
         }
@@ -2066,7 +2099,8 @@ class MainActivity : AppCompatActivity() {
         try {
             val js = assets.open(filename).bufferedReader().use { it.readText() }
             view.evaluateJavascript(js, null)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            updateLiveStatus("Gagal memuat $filename: ${e.message}")
         }
     }
 
@@ -2081,7 +2115,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun pushConfigToWebView() {
         webPrSocial.evaluateJavascript(
-            "if (window.setBotConfig) window.setBotConfig({ platform: '$selectedPlatform', taskType: '$selectedTaskType', sortBy: '$selectedSortBy' });",
+            "if (window.setBotConfig) window.setBotConfig({ platform: 'MAX', taskType: 'Gabung Saluran', sortBy: '$selectedSortBy' });",
             null
         )
     }
@@ -2091,8 +2125,11 @@ class MainActivity : AppCompatActivity() {
         tasksStartToken++
         awaitingTasksPageStart = false
         isRunning = false
+        isCapturingProof = false
         pendingPlatform = ""
+        pendingMaxUrl = ""
         activeBotWebTab = 1
+        clearStoredProof()
         lastRawStatus = reason
         lastStatusIsAlert = Regex("limit|target|gagal|error|login", RegexOption.IGNORE_CASE).containsMatchIn(reason)
         if (::statusText.isInitialized) statusText.text = "Status: $reason"
@@ -2100,6 +2137,183 @@ class MainActivity : AppCompatActivity() {
         webPrSocial.evaluateJavascript("if (window.setBotState) window.setBotState(false);", null)
         syncBackgroundWebViews()
         updateBotStateVisuals()
+    }
+
+    // ==================== SCREENSHOT PROOF ENGINE (OPSI 2) ====================
+
+    private fun clearStoredProof() {
+        pendingProofBase64 = null
+        val oldFile = pendingProofFile
+        pendingProofFile = null
+        try {
+            if (oldFile != null && oldFile.exists()) oldFile.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isBitmapMostlyUniform(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 16 || h < 16) return true
+        val samples = mutableSetOf<Int>()
+        for (ix in 1..6) {
+            for (iy in 1..8) {
+                val px = bmp.getPixel((w * ix) / 7, (h * iy) / 9)
+                val q = ((Color.red(px) / 16) shl 8) or ((Color.green(px) / 16) shl 4) or (Color.blue(px) / 16)
+                samples.add(q)
+                if (samples.size >= 5) return false
+            }
+        }
+        return true
+    }
+
+    private fun captureByCanvasDraw(view: WebView): Bitmap? {
+        return try {
+            val w = view.width
+            val h = view.height
+            if (w <= 0 || h <= 0) return null
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.parseColor("#0B0D1E"))
+            view.draw(canvas)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveProofBitmapAndFinish(rawBitmap: Bitmap?) {
+        isCapturingProof = false
+        if (!isRunning) {
+            rawBitmap?.recycle()
+            return
+        }
+        if (rawBitmap == null || isBitmapMostlyUniform(rawBitmap)) {
+            rawBitmap?.recycle()
+            updateLiveStatus("Gagal mengambil screenshot MAX (frame kosong).")
+            recordActivity("Screenshot MAX gagal (layar kosong) • dilewati", "warn")
+            returnToPrAfterMax(success = false, hasProof = false)
+            return
+        }
+
+        try {
+            clearStoredProof()
+            // Pertahankan rasio layar penuh tanpa crop (hanya turunkan resolusi jika > 1080px lebar)
+            val finalBmp = if (rawBitmap.width > 1080) {
+                val ratio = 1080f / rawBitmap.width.toFloat()
+                val targetH = (rawBitmap.height * ratio).roundToInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(rawBitmap, 1080, targetH, true)
+            } else {
+                rawBitmap
+            }
+
+            val ts = System.currentTimeMillis()
+            val fileName = "max_proof_$ts.jpg"
+            val outFile = File(cacheDir, fileName)
+            val baos = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+            val bytes = baos.toByteArray()
+
+            FileOutputStream(outFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+
+            pendingProofFile = outFile
+            pendingProofName = fileName
+            pendingProofBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+            if (finalBmp !== rawBitmap) finalBmp.recycle()
+            rawBitmap.recycle()
+
+            val kb = (bytes.size / 1024).coerceAtLeast(1)
+            updateLiveStatus("Screenshot MAX siap ($kb KB) • kembali ke PR...")
+            recordActivity("Screenshot bukti MAX diambil ($kb KB)", "info")
+            returnToPrAfterMax(success = true, hasProof = true)
+        } catch (e: Exception) {
+            try { rawBitmap.recycle() } catch (_: Throwable) {}
+            updateLiveStatus("Error simpan screenshot: ${e.message}")
+            recordActivity("Gagal simpan bukti screenshot: ${e.message}", "warn")
+            returnToPrAfterMax(success = false, hasProof = false)
+        }
+    }
+
+    private fun captureViaPixelCopy(view: WebView, restoreHomeAfter: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || view.width <= 0 || view.height <= 0 || window.decorView.width <= 1 || window.decorView.height <= 1) {
+            val fallback = captureByCanvasDraw(view)
+            if (restoreHomeAfter) syncBackgroundWebViews()
+            saveProofBitmapAndFinish(fallback)
+            return
+        }
+        try {
+            val loc = IntArray(2)
+            view.getLocationInWindow(loc)
+            val decor = window.decorView
+            val left = loc[0].coerceIn(0, decor.width - 1)
+            val top = loc[1].coerceIn(0, decor.height - 1)
+            val right = (loc[0] + view.width).coerceIn(left + 1, decor.width)
+            val bottom = (loc[1] + view.height).coerceIn(top + 1, decor.height)
+            val rect = Rect(left, top, right, bottom)
+            val bmp = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+
+            PixelCopy.request(window, rect, bmp, { copyResult ->
+                if (restoreHomeAfter) {
+                    syncBackgroundWebViews()
+                }
+                if (copyResult == PixelCopy.SUCCESS && !isBitmapMostlyUniform(bmp)) {
+                    saveProofBitmapAndFinish(bmp)
+                } else {
+                    bmp.recycle()
+                    saveProofBitmapAndFinish(captureByCanvasDraw(view))
+                }
+            }, handler)
+        } catch (_: Throwable) {
+            if (restoreHomeAfter) syncBackgroundWebViews()
+            saveProofBitmapAndFinish(captureByCanvasDraw(view))
+        }
+    }
+
+    private fun captureMaxProofAndReturn() {
+        if (!isRunning || isCapturingProof) return
+        isCapturingProof = true
+        updateLiveStatus("Mengambil tangkapan layar bukti MAX...")
+
+        if (activeTabIndex == 2 && webMax.visibility == View.VISIBLE) {
+            // VIEW mode: langsung PixelCopy frame GPU tajam tanpa flicker
+            captureViaPixelCopy(webMax, restoreHomeAfter = false)
+        } else {
+            // HOME mode: coba draw(canvas) diam-diam dulu (tanpa kedipan layar)
+            val softBmp = captureByCanvasDraw(webMax)
+            if (softBmp != null && !isBitmapMostlyUniform(softBmp)) {
+                saveProofBitmapAndFinish(softBmp)
+            } else {
+                softBmp?.recycle()
+                // Fallback hardware-accelerated: tampilkan webMax sesaat (~280ms) agar PixelCopy menangkap gambar asli
+                webMax.visibility = View.VISIBLE
+                webMax.bringToFront()
+                handler.postDelayed({
+                    if (!isRunning) {
+                        isCapturingProof = false
+                        syncBackgroundWebViews()
+                        return@postDelayed
+                    }
+                    captureViaPixelCopy(webMax, restoreHomeAfter = true)
+                }, 280L)
+            }
+        }
+    }
+
+    private fun returnToPrAfterMax(success: Boolean, hasProof: Boolean) {
+        activeBotWebTab = 1
+        if (isRunning && botViewMode == VIEW_MODE_VIEW) {
+            switchTab(1)
+        } else {
+            syncBackgroundWebViews()
+        }
+        webPrSocial.evaluateJavascript(
+            "if (window.onSocialFinished) window.onSocialFinished($success, $hasProof);",
+            null
+        )
     }
 
     private fun applyModePillStyle(
@@ -2111,9 +2325,9 @@ class MainActivity : AppCompatActivity() {
     ) {
         if (active) {
             val colors = if (isViewPill) {
-                intArrayOf(Color.parseColor("#D946EF"), Color.parseColor("#7C3AED"), Color.parseColor("#06B6D4"))
+                intArrayOf(Color.parseColor("#0EA5E9"), Color.parseColor("#2563EB"), Color.parseColor("#8B2CFF"))
             } else {
-                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+                intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB"))
             }
             container.background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
@@ -2139,7 +2353,6 @@ class MainActivity : AppCompatActivity() {
         val activeMode = if (isRunning) botViewMode else preferredViewMode
         val isHomeMode = activeMode == VIEW_MODE_HOME
 
-        // Mode switcher pills (HOME bottom + PR/IG compact bar)
         if (::homeModeHomePill.isInitialized) {
             applyModePillStyle(homeModeHomePill, homeModeHomeIcon, homeModeHomeLabel, isHomeMode, isViewPill = false)
             applyModePillStyle(homeModeViewPill, homeModeViewIcon, homeModeViewLabel, !isHomeMode, isViewPill = true)
@@ -2147,7 +2360,7 @@ class MainActivity : AppCompatActivity() {
         if (::compactModeHomeBtn.isInitialized) {
             applyModePillStyle(compactModeHomeBtn, compactModeHomeIcon, compactModeHomeLabel, isHomeMode, isViewPill = false)
             applyModePillStyle(compactModeViewBtn, compactModeViewIcon, compactModeViewLabel, !isHomeMode, isViewPill = true)
-            compactModeHintText.text = if (isHomeMode) "Diam di Home" else "Live PR ↔ IG"
+            compactModeHintText.text = if (isHomeMode) "Diam di Home" else "Live PR ↔ MAX"
             compactModeHintText.setTextColor(
                 Color.parseColor(if (isHomeMode) "#A5B4FC" else "#67E8F9")
             )
@@ -2161,13 +2374,13 @@ class MainActivity : AppCompatActivity() {
             readyPillBg.setColor(Color.parseColor("#11263F"))
             readyPillBg.setStroke(dp(1f), Color.parseColor(if (isHomeMode) "#778B2CFF" else "#7700CFFF"))
             (readyDot.background as? GradientDrawable)?.setColor(
-                Color.parseColor(if (isHomeMode) "#A855F7" else "#00CFFF")
+                Color.parseColor(if (isHomeMode) "#A855F7" else "#38BDF8")
             )
             readyText.text = "Running"
-            readyText.setTextColor(Color.parseColor(if (isHomeMode) "#D8B4FE" else "#47E1FF"))
+            readyText.setTextColor(Color.parseColor(if (isHomeMode) "#D8B4FE" else "#7DD3FC"))
 
             botStatusValueText.text = "Running"
-            botStatusValueText.setTextColor(Color.parseColor(if (isHomeMode) "#C4B5FD" else "#47E1FF"))
+            botStatusValueText.setTextColor(Color.parseColor(if (isHomeMode) "#C4B5FD" else "#7DD3FC"))
             botStatusSubText.text = "Mode $modeLabel • Tap stop"
             botPlayIconView.setKind("stop", Color.parseColor("#FF5C9E"))
             (botPlayIconView.layoutParams as? FrameLayout.LayoutParams)?.marginStart = 0
@@ -2206,18 +2419,14 @@ class MainActivity : AppCompatActivity() {
 
             botStatusValueText.text = "Stopped"
             botStatusValueText.setTextColor(Color.WHITE)
-            botStatusSubText.text = if (limitReached) {
-                "Limit harian tercapai"
-            } else {
-                "Pilih HOME / VIEW di bawah"
-            }
-            botPlayIconView.setKind("play", Color.parseColor("#A594FF"))
+            botStatusSubText.text = if (limitReached) "Limit harian tercapai" else "Pilih HOME / VIEW di bawah"
+            botPlayIconView.setKind("play", Color.parseColor("#7DD3FC"))
             (botPlayIconView.layoutParams as? FrameLayout.LayoutParams)?.marginStart = dp(2f)
 
             toggleBtn.text = "MULAI BOT"
             toggleBtn.background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#1769FF"))
+                intArrayOf(Color.parseColor("#0EA5E9"), Color.parseColor("#2563EB"))
             ).apply { cornerRadius = dpf(12f) }
         }
         botPlayIconView.requestLayout()
@@ -2226,8 +2435,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadDailyStats() {
         val prefs = getSharedPreferences("prsocial_prefs", Context.MODE_PRIVATE)
         val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        selectedPlatform = "Instagram"
-        selectedTaskType = "Follow"
+        selectedPlatform = "MAX"
+        selectedTaskType = "Gabung Saluran"
         selectedSortBy = prefs.getString("sort_by", "Bayaran tertinggi") ?: "Bayaran tertinggi"
         maxDailyLimit = prefs.getInt("max_daily_limit", 150)
         preferredViewMode = prefs.getInt("preferred_view_mode", VIEW_MODE_HOME)
@@ -2340,6 +2549,10 @@ class MainActivity : AppCompatActivity() {
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
                             val u = req.url.toString()
+                            if (type == "pr" && isRunning && (u.contains("max.ru") || u.contains("oneme.ru"))) {
+                                routeToMaxUrl(u)
+                                return true
+                            }
                             if (u.startsWith("http")) view.loadUrl(u)
                             return true
                         }
@@ -2349,12 +2562,51 @@ class MainActivity : AppCompatActivity() {
                 resultMsg.sendToTarget()
                 return true
             }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                if (type != "pr" || callback == null) return false
+
+                // Selalu tutup callback lama agar WebView file chooser tidak macet
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = null
+
+                val proof = pendingProofFile
+                if (isRunning && proof != null && proof.exists() && proof.length() > 2048L) {
+                    updateLiveStatus("Mengunggah bukti screenshot otomatis...")
+                    recordActivity("Mengunggah bukti MAX ke PR.SOCIAL", "info")
+                    callback.onReceiveValue(arrayOf(Uri.fromFile(proof)))
+                    return true
+                }
+
+                // Fallback manual file picker saat bot berhenti / tanpa proof file
+                return try {
+                    filePathCallback = callback
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        this.type = "image/*"
+                    }
+                    startActivityForResult(Intent.createChooser(pick, "Pilih tangkapan layar"), FILE_CHOOSER_REQ)
+                    true
+                } catch (_: Exception) {
+                    filePathCallback = null
+                    callback.onReceiveValue(null)
+                    false
+                }
+            }
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
                 if (!url.startsWith("http://") && !url.startsWith("https://")) return true
-                if (url.contains("applink.instagram.com") || url.startsWith("intent:")) return true
+                if (url.startsWith("intent:") || url.startsWith("max:") || url.startsWith("market:")) return true
+                if (type == "pr" && isRunning && (url.contains("max.ru/") || url.contains("web.max.ru/"))) {
+                    routeToMaxUrl(url)
+                    return true
+                }
                 return false
             }
 
@@ -2373,11 +2625,12 @@ class MainActivity : AppCompatActivity() {
                             view.evaluateJavascript("if (window.setBotState) window.setBotState(true);", null)
                         }
                     }
-                    "instagram" -> {
-                        injectAssetScript(view, "instagram_bot.js")
-                        if (pendingPlatform == "instagram" && isRunning) {
+                    "max" -> {
+                        injectAssetScript(view, "max_bot.js")
+                        if (pendingPlatform == "max" && isRunning) {
                             pendingPlatform = ""
-                            view.evaluateJavascript("if (window.executeInstagramAction) window.executeInstagramAction('$pendingActionType');", null)
+                            val actionId = System.currentTimeMillis()
+                            view.evaluateJavascript("if (window.executeMaxAction) window.executeMaxAction('$actionId');", null)
                         }
                     }
                 }
@@ -2385,16 +2638,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun routeToMaxUrl(url: String) {
+        if (!isRunning) return
+        val normalized = url.trim()
+        if (normalized.isEmpty()) return
+        pendingPlatform = "max"
+        pendingActionType = "join"
+        pendingMaxUrl = normalized
+        maxLoaded = true
+        activeBotWebTab = 2
+        if (botViewMode == VIEW_MODE_VIEW) {
+            switchTab(2)
+        } else {
+            syncBackgroundWebViews()
+        }
+        updateLiveStatus("Membuka saluran MAX...")
+        webMax.loadUrl(normalized)
+    }
+
     inner class BotJsBridge {
         @JavascriptInterface fun logStatus(msg: String) {
             runOnUiThread {
                 updateLiveStatus(msg)
-                val isWarn = Regex("gagal|error|dilewati|limit|penuh|sibuk", RegexOption.IGNORE_CASE).containsMatchIn(msg)
-                val shouldLog = isRunning || Regex("selesai|gagal|error|dilewati|limit|dihentikan|tercapai", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+                val isWarn = Regex("gagal|error|dilewati|limit|penuh|sibuk|kosong|login", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+                val shouldLog = isRunning || Regex("selesai|terkirim|gagal|error|dilewati|limit|dihentikan|tercapai", RegexOption.IGNORE_CASE).containsMatchIn(msg)
                 if (shouldLog) {
                     recordActivity(
                         msg,
-                        if (Regex("selesai", RegexOption.IGNORE_CASE).containsMatchIn(msg)) "ok"
+                        if (Regex("selesai|terkirim|berhasil", RegexOption.IGNORE_CASE).containsMatchIn(msg)) "ok"
                         else if (isWarn) "warn"
                         else "info"
                     )
@@ -2407,7 +2678,7 @@ class MainActivity : AppCompatActivity() {
                 todayCompletedCount++
                 savePrefs()
                 updateCounterUI()
-                recordActivity("Tugas Instagram Follow selesai ($todayCompletedCount/$maxDailyLimit)", "ok")
+                recordActivity("Tugas MAX terkirim ($todayCompletedCount/$maxDailyLimit)", "ok")
                 if (todayCompletedCount >= maxDailyLimit) {
                     stopBotManually("Target harian ($maxDailyLimit) tercapai!")
                 }
@@ -2417,33 +2688,70 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun openSocialUrl(platform: String, url: String, actionType: String) {
             runOnUiThread {
                 if (!isRunning) return@runOnUiThread
-                pendingPlatform = platform
-                pendingActionType = actionType
-                when (platform) {
-                    "instagram" -> {
-                        igLoaded = true
-                        activeBotWebTab = 2
-                        if (botViewMode == VIEW_MODE_VIEW) {
-                            switchTab(2)
-                        } else {
-                            syncBackgroundWebViews()
-                        }
-                        webInstagram.loadUrl(url)
-                    }
+                val p = platform.lowercase(Locale.ROOT)
+                if (p == "max" || url.contains("max.ru")) {
+                    routeToMaxUrl(url)
+                }
+            }
+        }
+
+        @JavascriptInterface fun captureProofAndFinish(success: Boolean) {
+            runOnUiThread {
+                if (!isRunning) return@runOnUiThread
+                if (success) {
+                    captureMaxProofAndReturn()
+                } else {
+                    clearStoredProof()
+                    returnToPrAfterMax(success = false, hasProof = false)
                 }
             }
         }
 
         @JavascriptInterface fun onSocialActionDone(success: Boolean) {
             runOnUiThread {
-                activeBotWebTab = 1
-                if (isRunning && botViewMode == VIEW_MODE_VIEW) {
-                    switchTab(1)
-                } else {
-                    syncBackgroundWebViews()
-                }
-                webPrSocial.evaluateJavascript("if (window.onSocialFinished) window.onSocialFinished($success);", null)
+                if (!isRunning) return@runOnUiThread
+                if (success) captureMaxProofAndReturn() else returnToPrAfterMax(false, false)
             }
+        }
+
+        @JavascriptInterface fun getProofBase64(): String {
+            return pendingProofBase64 ?: ""
+        }
+
+        @JavascriptInterface fun getProofFilename(): String {
+            return pendingProofName
+        }
+
+        @JavascriptInterface fun clearProofFile() {
+            runOnUiThread { clearStoredProof() }
+        }
+
+        /**
+         * Mengirim event sentuh asli (user activation) ke webPrSocial sebagai fallback
+         * jika <input type="file"> hanya dibuat dinamis saat tombol diklik.
+         */
+        @JavascriptInterface fun nativeTapPr(xRatio: Float, yRatio: Float) {
+            runOnUiThread {
+                if (!isRunning) return@runOnUiThread
+                val x = (webPrSocial.width * xRatio.coerceIn(0.05f, 0.95f))
+                val y = (webPrSocial.height * yRatio.coerceIn(0.05f, 0.95f))
+                val downTime = SystemClock.uptimeMillis()
+                val evDown = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+                val evUp = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+                webPrSocial.dispatchTouchEvent(evDown)
+                handler.postDelayed({
+                    try {
+                        webPrSocial.dispatchTouchEvent(evUp)
+                    } finally {
+                        evDown.recycle()
+                        evUp.recycle()
+                    }
+                }, 45L)
+            }
+        }
+
+        @JavascriptInterface fun stopBotWithError(reason: String) {
+            runOnUiThread { stopBotManually(reason) }
         }
     }
 
@@ -2451,7 +2759,7 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         when {
             activeTabIndex == 1 && webPrSocial.canGoBack() -> webPrSocial.goBack()
-            activeTabIndex == 2 && webInstagram.canGoBack() -> webInstagram.goBack()
+            activeTabIndex == 2 && webMax.canGoBack() -> webMax.goBack()
             activeTabIndex != 0 -> onTopHomeTabClicked()
             else -> super.onBackPressed()
         }
@@ -2501,13 +2809,13 @@ class MainActivity : AppCompatActivity() {
             )
             canvas.drawRect(0f, 0f, w, h, paint)
 
-            paint.shader = RadialGradient(w * 0.12f, h * 0.14f, w * 0.55f, Color.parseColor("#331769FF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            paint.shader = RadialGradient(w * 0.12f, h * 0.14f, w * 0.55f, Color.parseColor("#330077FF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
             canvas.drawRect(0f, 0f, w, h * 0.45f, paint)
 
-            paint.shader = RadialGradient(w * 0.88f, h * 0.24f, w * 0.62f, Color.parseColor("#388B2CFF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            paint.shader = RadialGradient(w * 0.88f, h * 0.24f, w * 0.62f, Color.parseColor("#362563EB"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
             canvas.drawRect(0f, 0f, w, h * 0.55f, paint)
 
-            paint.shader = RadialGradient(w * 0.16f, h * 0.94f, w * 0.55f, Color.parseColor("#2EE000FF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            paint.shader = RadialGradient(w * 0.16f, h * 0.94f, w * 0.55f, Color.parseColor("#2B8B2CFF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
             canvas.drawRect(0f, h * 0.6f, w, h, paint)
 
             paint.shader = RadialGradient(w * 0.85f, h * 0.94f, w * 0.55f, Color.parseColor("#2B00CFFF"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
@@ -2522,24 +2830,10 @@ class MainActivity : AppCompatActivity() {
             }
             paint.shader = LinearGradient(
                 0f, h * 0.16f, w, h * 0.34f,
-                intArrayOf(Color.parseColor("#181769FF"), Color.parseColor("#2E8B2CFF"), Color.parseColor("#22E000FF")),
+                intArrayOf(Color.parseColor("#1800CFFF"), Color.parseColor("#2E0077FF"), Color.parseColor("#228B2CFF")),
                 null, Shader.TileMode.CLAMP
             )
             canvas.drawPath(wave1, paint)
-
-            val wave2 = Path().apply {
-                moveTo(w * 0.22f, h * 0.08f)
-                cubicTo(w * 0.55f, h * 0.14f, w * 0.72f, h * 0.04f, w, h * 0.12f)
-                lineTo(w, h * 0.21f)
-                cubicTo(w * 0.70f, h * 0.13f, w * 0.52f, h * 0.24f, w * 0.22f, h * 0.16f)
-                close()
-            }
-            paint.shader = LinearGradient(
-                w * 0.22f, h * 0.08f, w, h * 0.20f,
-                intArrayOf(Color.TRANSPARENT, Color.parseColor("#2400CFFF"), Color.parseColor("#288B2CFF")),
-                null, Shader.TileMode.CLAMP
-            )
-            canvas.drawPath(wave2, paint)
             paint.shader = null
         }
 
@@ -2555,16 +2849,15 @@ class MainActivity : AppCompatActivity() {
             val h = bounds.height().toFloat() - bottomGapPx
             if (w <= 0f || h <= 0f) return
             val rect = RectF(0f, -radiusPx, w, h)
-            val r = radiusPx
             paint.shader = LinearGradient(0f, 0f, w, h, intArrayOf(Color.parseColor("#E813162D"), Color.parseColor("#E80E1124")), null, Shader.TileMode.CLAMP)
             paint.style = Paint.Style.FILL
-            canvas.drawRoundRect(rect, r, r, paint)
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
 
             paint.shader = null
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             paint.color = Color.parseColor("#336270B0")
-            canvas.drawRoundRect(rect, r, r, paint)
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
         }
         override fun setAlpha(alpha: Int) {}
         override fun setColorFilter(cf: ColorFilter?) {}
@@ -2675,14 +2968,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, waveColorA, waveColorB, Shader.TileMode.CLAMP)
                 canvas.drawPath(p1, paint)
-                val p2 = Path().apply {
-                    moveTo(rect.left + rect.width() * 0.35f, rect.top)
-                    cubicTo(rect.right * 0.75f, rect.top + rect.height() * 0.38f, rect.right * 0.88f, rect.top + rect.height() * 0.08f, rect.right, rect.top + rect.height() * 0.50f)
-                    lineTo(rect.right, rect.top)
-                    close()
-                }
-                paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, Color.TRANSPARENT, waveColorA, Shader.TileMode.CLAMP)
-                canvas.drawPath(p2, paint)
                 canvas.restore()
             }
 
@@ -2731,18 +3016,18 @@ class MainActivity : AppCompatActivity() {
             if (progress > 0f) {
                 paint.shader = LinearGradient(
                     trackLeft, cy, fillX.coerceAtLeast(trackLeft + r * 2f), cy,
-                    intArrayOf(Color.parseColor("#8B2CFF"), Color.parseColor("#2A6BFF"), Color.parseColor("#00CFFF")),
+                    intArrayOf(Color.parseColor("#0077FF"), Color.parseColor("#2563EB"), Color.parseColor("#00CFFF")),
                     null, Shader.TileMode.CLAMP
                 )
                 canvas.drawRoundRect(RectF(trackLeft, cy - r, fillX.coerceAtLeast(trackLeft + r * 2f), cy + r), r, r, paint)
             }
 
             val glowR = 10f * density
-            paint.shader = RadialGradient(fillX, cy, glowR, Color.parseColor("#88A855F7"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            paint.shader = RadialGradient(fillX, cy, glowR, Color.parseColor("#8838BDF8"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
             canvas.drawCircle(fillX, cy, glowR, paint)
 
             paint.shader = null
-            paint.color = if (progress > 0.5f) Color.parseColor("#38BDF8") else Color.parseColor("#A855F7")
+            paint.color = Color.parseColor("#38BDF8")
             canvas.drawCircle(fillX, cy, 5.2f * density, paint)
 
             paint.color = Color.parseColor("#EEFFFFFF")
@@ -2807,9 +3092,37 @@ class MainActivity : AppCompatActivity() {
                     path.quadTo(w * 0.50f, h * 0.94f, w * 0.08f, h * 0.50f)
                     path.close()
                     canvas.drawPath(path, paint)
-
                     paint.style = Paint.Style.FILL
                     canvas.drawCircle(w * 0.50f, h * 0.50f, min(w, h) * 0.17f, paint)
+                }
+                "max" -> {
+                    // Rounded blue square + white chat bubble with hollow circle (matching MAX logo)
+                    val s = min(w, h)
+                    val ox = (w - s) / 2f
+                    val oy = (h - s) / 2f
+                    val outer = RectF(ox + s * 0.03f, oy + s * 0.03f, ox + s * 0.97f, oy + s * 0.97f)
+                    paint.style = Paint.Style.FILL
+                    paint.shader = LinearGradient(
+                        outer.left, outer.top, outer.right, outer.bottom,
+                        intArrayOf(Color.parseColor("#2196F3"), Color.parseColor("#0B63F6")),
+                        null, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRoundRect(outer, s * 0.25f, s * 0.25f, paint)
+                    paint.shader = null
+                    paint.color = Color.WHITE
+                    val cx = w / 2f
+                    val cy = h / 2f - s * 0.01f
+                    val br = s * 0.29f
+                    canvas.drawCircle(cx, cy, br, paint)
+                    // Small speech tail bottom-left
+                    path.moveTo(cx - br * 0.78f, cy + br * 0.28f)
+                    path.lineTo(cx - br * 0.96f, cy + br * 0.95f)
+                    path.lineTo(cx - br * 0.18f, cy + br * 0.78f)
+                    path.close()
+                    canvas.drawPath(path, paint)
+                    // Hollow center dot matching MAX mark
+                    paint.color = Color.parseColor("#1174F5")
+                    canvas.drawCircle(cx, cy, br * 0.42f, paint)
                 }
                 "pr" -> {
                     val scale = min(w / 100f, h / 56f)
@@ -2817,7 +3130,6 @@ class MainActivity : AppCompatActivity() {
                     canvas.translate(w / 2f, h / 2f)
                     canvas.scale(scale, scale)
                     canvas.skew(-0.24f, 0f)
-
                     paint.style = Paint.Style.FILL
                     paint.shader = LinearGradient(
                         0f, -22f, 0f, 22f,
@@ -2861,36 +3173,6 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawPath(rPath, paint)
                     canvas.restore()
                 }
-                "ig" -> {
-                    val s = min(w, h)
-                    val ox = (w - s) / 2f
-                    val oy = (h - s) / 2f
-                    val outer = RectF(ox + s * 0.04f, oy + s * 0.04f, ox + s * 0.96f, oy + s * 0.96f)
-                    paint.style = Paint.Style.FILL
-                    paint.shader = LinearGradient(
-                        outer.left, outer.bottom, outer.right, outer.top,
-                        intArrayOf(
-                            Color.parseColor("#FCAF45"),
-                            Color.parseColor("#F77737"),
-                            Color.parseColor("#FF2D9A"),
-                            Color.parseColor("#C13584"),
-                            Color.parseColor("#833AB4")
-                        ),
-                        null, Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRoundRect(outer, s * 0.27f, s * 0.27f, paint)
-
-                    paint.shader = null
-                    paint.style = Paint.Style.STROKE
-                    paint.color = Color.WHITE
-                    paint.strokeWidth = s * 0.085f
-                    val inner = RectF(ox + s * 0.20f, oy + s * 0.20f, ox + s * 0.80f, oy + s * 0.80f)
-                    canvas.drawRoundRect(inner, s * 0.17f, s * 0.17f, paint)
-                    canvas.drawCircle(w / 2f, h / 2f, s * 0.145f, paint)
-
-                    paint.style = Paint.Style.FILL
-                    canvas.drawCircle(ox + s * 0.67f, oy + s * 0.33f, s * 0.048f, paint)
-                }
                 "gear" -> {
                     val cx = w / 2f
                     val cy = h / 2f
@@ -2899,7 +3181,6 @@ class MainActivity : AppCompatActivity() {
                     paint.color = tint
                     paint.strokeWidth = rad * 0.34f
                     canvas.drawCircle(cx, cy, rad * 0.56f, paint)
-
                     paint.style = Paint.Style.FILL
                     for (i in 0 until 8) {
                         val ang = Math.toRadians(i * 45.0)
@@ -2928,14 +3209,6 @@ class MainActivity : AppCompatActivity() {
                     paint.style = Paint.Style.FILL
                     paint.color = tint
                     canvas.drawRoundRect(RectF(w * 0.18f, h * 0.18f, w * 0.82f, h * 0.82f), w * 0.14f, w * 0.14f, paint)
-                }
-                "users" -> {
-                    paint.style = Paint.Style.FILL
-                    paint.color = tint
-                    canvas.drawCircle(w * 0.70f, h * 0.30f, h * 0.17f, paint)
-                    canvas.drawArc(RectF(w * 0.48f, h * 0.50f, w * 0.94f, h * 1.12f), 180f, 180f, true, paint)
-                    canvas.drawCircle(w * 0.36f, h * 0.28f, h * 0.21f, paint)
-                    canvas.drawArc(RectF(w * 0.06f, h * 0.52f, w * 0.66f, h * 1.24f), 180f, 180f, true, paint)
                 }
                 "chevron" -> {
                     paint.style = Paint.Style.STROKE
@@ -3004,25 +3277,8 @@ class MainActivity : AppCompatActivity() {
                     paint.strokeCap = Paint.Cap.ROUND
                     canvas.drawLine(bx, by - br * 0.52f, bx, by + br * 0.05f, paint)
                     canvas.drawLine(bx, by + br * 0.05f, bx + br * 0.42f, by + br * 0.22f, paint)
-                    drawSparkle(canvas, w * 0.13f, h * 0.48f, min(w, h) * 0.11f, "#5D6485")
-                    drawSparkle(canvas, w * 0.78f, h * 0.22f, min(w, h) * 0.09f, "#6C7396")
-                    drawSparkle(canvas, w * 0.86f, h * 0.56f, min(w, h) * 0.06f, "#4A506F")
                 }
             }
-        }
-
-        private fun drawSparkle(canvas: Canvas, cx: Float, cy: Float, r: Float, hex: String) {
-            paint.style = Paint.Style.FILL
-            paint.color = Color.parseColor(hex)
-            val sp = Path().apply {
-                moveTo(cx, cy - r)
-                quadTo(cx, cy, cx + r, cy)
-                quadTo(cx, cy, cx, cy + r)
-                quadTo(cx, cy, cx - r, cy)
-                quadTo(cx, cy, cx, cy - r)
-                close()
-            }
-            canvas.drawPath(sp, paint)
         }
     }
 }
