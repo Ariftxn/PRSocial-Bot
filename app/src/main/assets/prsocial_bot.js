@@ -10,10 +10,16 @@
     maxFilterConfirmed: false,
     currentTaskKey: '',
     currentTaskUrl: '',
+    lastCompletedKey: '',
     hasProofReady: false,
     proofUploadTried: 0,
-    channelOpenedAt: 0,
+    uploadInjectedAt: 0,
     uploadStartedAt: 0,
+    startClickedAt: 0,
+    submitClickedAt: 0,
+    urlLookupStartedAt: 0,
+    urlClickAttempts: 0,
+    channelOpenedAt: 0,
     loopTimer: null,
     consecutiveErrors: 0,
     skippedKeys: {},
@@ -26,8 +32,10 @@
     var origOpen = window.open;
     window.open = function (url) {
       var u = String(url || '').trim();
-      if (state.running && /^https?:\/\/(web\.)?max\.ru\//i.test(u)) {
+      if (state.running && /^https?:\/\/(web\.)?(max|oneme)\.ru\//i.test(u)) {
         state.capturedUrlFromHook = u;
+        state.phase = 'WAITING_MAX';
+        state.channelOpenedAt = Date.now();
         if (window.AndroidBridge && window.AndroidBridge.openSocialUrl) {
           window.AndroidBridge.openSocialUrl('max', u, 'join');
         }
@@ -42,7 +50,7 @@
       var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
       navigator.clipboard.writeText = function (text) {
         var t = String(text || '').trim();
-        if (/^https?:\/\/(web\.)?max\.ru\//i.test(t)) {
+        if (/^https?:\/\/(web\.)?(max|oneme)\.ru\//i.test(t)) {
           state.capturedUrlFromHook = t;
         }
         return origWriteText(text);
@@ -59,7 +67,7 @@
   }
 
   function diagLog(msg) {
-    if (Date.now() - state.lastDiagLog >= 3500) {
+    if (Date.now() - state.lastDiagLog >= 3200) {
       state.lastDiagLog = Date.now();
       log(msg);
     }
@@ -90,6 +98,20 @@
     } catch (e) {
       try { el.click(); return true; } catch (_) { return false; }
     }
+  }
+
+  function nativeTap(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var xr = (r.left + r.width / 2) / window.innerWidth;
+    var yr = (r.top + r.height / 2) / window.innerHeight;
+    if (window.AndroidBridge && window.AndroidBridge.nativeTapPr) {
+      window.AndroidBridge.nativeTapPr(xr, yr);
+      return true;
+    }
+    return realClick(el);
   }
 
   function isSemuaPlatformVisible() {
@@ -175,7 +197,7 @@
       var dt = norm(d).toLowerCase();
       if (dt.length >= 20 && dt.indexOf('semua platform') === -1) return d;
     }
-    // Fallback ketat: hanya overlay fixed/tinggi-zIndex dengan frasa khusus detail tugas
+    // Fallback ketat untuk bottom-sheet/overlay detail tugas (termasuk Mulai, Sedang dikerjakan, Kirim untuk ditinjau, & Sedang ditinjau)
     var all = document.querySelectorAll('div, section, aside');
     for (var j = all.length - 1; j >= 0; j--) {
       var el = all[j];
@@ -186,24 +208,35 @@
       var r = el.getBoundingClientRect();
       if (r.width < window.innerWidth * 0.72 || r.height < window.innerHeight * 0.25) continue;
       var t = norm(el).toLowerCase();
-      if (t.length < 30 || t.length > 2600) continue;
+      if (t.length < 30 || t.length > 2800) continue;
       if (t.indexOf('semua platform') !== -1) continue;
-      if (/buka saluran dan bergabung|tangkapan layar terkirim|tambah tangkapan layar|batalkan tugas|tautan tidak berfungsi|sedang dikerjakan/.test(t)) {
+      if (/buka saluran dan bergabung|tautan akan terbuka|tangkapan layar terkirim|tambah tangkapan layar|tambahkan tangkapan layar|kirim untuk ditinjau|batalkan tugas|tautan tidak berfungsi|sedang dikerjakan|sedang ditinjau|kami memeriksa tangkapan layar|cari tugas serupa/.test(t)) {
         return el;
       }
     }
     return null;
   }
 
-  function findButtonByRegex(root, re) {
+  function findLargestButtonByRegex(root, re, excludeRe) {
     var scope = root || document;
     var els = scope.querySelectorAll('button, a, [role="button"]');
+    var best = null;
+    var bestArea = -1;
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (!isVisible(el) || el.disabled) continue;
-      if (re.test(norm(el))) return el;
+      if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue;
+      var t = norm(el);
+      if (!t || !re.test(t)) continue;
+      if (excludeRe && excludeRe.test(t)) continue;
+      var r = el.getBoundingClientRect();
+      var area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
     }
-    return null;
+    return best;
   }
 
   function findMaxFilterTile() {
@@ -304,12 +337,19 @@
     }
   }
 
+  function isValidFullMaxUrl(u) {
+    if (!u) return false;
+    var s = String(u).trim();
+    if (s.indexOf('...') !== -1 || s.indexOf('\u2026') !== -1) return false;
+    return /^https?:\/\/(?:web\.)?(?:max|oneme)\.ru\/[A-Za-z0-9_.\-\/?=&%#]+$/i.test(s);
+  }
+
   function extractMaxUrl(modal) {
     if (!modal) return '';
     var links = modal.querySelectorAll('a[href]');
     for (var i = 0; i < links.length; i++) {
       var href = String(links[i].getAttribute('href') || links[i].href || '').trim();
-      if (/^https?:\/\/(web\.)?max\.ru\//i.test(href)) return href;
+      if (isValidFullMaxUrl(href)) return href;
     }
     var nodes = modal.querySelectorAll('[data-url], [data-href], [data-link], [title]');
     for (var j = 0; j < nodes.length; j++) {
@@ -321,30 +361,64 @@
       ];
       for (var v = 0; v < vals.length; v++) {
         var s = String(vals[v] || '').trim();
-        if (/^https?:\/\/(web\.)?max\.ru\//i.test(s)) return s;
+        if (isValidFullMaxUrl(s)) return s;
       }
     }
     var txt = modal.innerText || modal.textContent || '';
-    var m = txt.match(/https?:\/\/(?:web\.)?max\.ru\/[A-Za-z0-9_.\-\/]+/i);
-    if (m && m[0] && m[0].indexOf('...') === -1) return m[0];
+    var m = txt.match(/https?:\/\/(?:web\.)?(?:max|oneme)\.ru\/[A-Za-z0-9_.\-\/]+(?:\.\.\.|\u2026)?/i);
+    if (m && m[0] && m[0].indexOf('...') === -1 && m[0].indexOf('\u2026') === -1) {
+      return m[0];
+    }
     return '';
   }
 
-  function clickCopyOrArrowToGetUrl(modal) {
-    if (!modal) return false;
-    var els = modal.querySelectorAll('a, button, [role="button"]');
+  function findMaxLinkRowTarget(modal) {
+    if (!modal) return null;
+    // Prioritas 1: elemen link <a> yang mengandung max.ru / oneme.ru
+    var anchors = modal.querySelectorAll('a[href*="max.ru"], a[href*="oneme.ru"]');
+    for (var a = 0; a < anchors.length; a++) {
+      if (isVisible(anchors[a])) return anchors[a];
+    }
+    // Prioritas 2: tombol/baris teks spesifik "max.ru/..." (seperti "max.ru/missis...")
+    var els = modal.querySelectorAll('button, a, [role="button"], div, span');
+    var bestTextEl = null;
+    var bestArea = Infinity;
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (!isVisible(el)) continue;
       var t = norm(el).toLowerCase();
-      var aria = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase();
-      if (t.indexOf('max.ru') !== -1 || aria.indexOf('salin') !== -1 || aria.indexOf('copy') !== -1 || aria.indexOf('buka') !== -1 || aria.indexOf('open') !== -1) {
-        if (/batalkan|tautan tidak berfungsi|tangkapan layar|tutup/.test(t)) continue;
-        realClick(el);
-        return true;
+      if (!t || t.length > 80) continue;
+      if (/batalkan|tautan tidak berfungsi|tambah tangkapan layar|kirim untuk ditinjau|sedang dikerjakan/.test(t)) continue;
+      if (t.indexOf('max.ru/') !== -1 || t.indexOf('oneme.ru/') !== -1) {
+        var r = el.getBoundingClientRect();
+        var area = r.width * r.height;
+        if (r.height <= 90 && area < bestArea) {
+          bestArea = area;
+          bestTextEl = el;
+        }
       }
     }
-    return false;
+    if (bestTextEl) return bestTextEl;
+    // Prioritas 3: tombol ikon panah / salin
+    var btns = modal.querySelectorAll('button, a, [role="button"]');
+    for (var j = 0; j < btns.length; j++) {
+      var b = btns[j];
+      if (!isVisible(b)) continue;
+      var bt = norm(b).toLowerCase();
+      var aria = String(b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
+      if (/batalkan|tautan tidak berfungsi|tangkapan layar|kirim|tutup|close/.test(bt + ' ' + aria)) continue;
+      if (aria.indexOf('buka') !== -1 || aria.indexOf('open') !== -1 || aria.indexOf('salin') !== -1 || aria.indexOf('copy') !== -1) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  function clickMaxUrlTarget(modal, useNative) {
+    var target = findMaxLinkRowTarget(modal);
+    if (!target) return false;
+    if (useNative) return nativeTap(target);
+    return realClick(target);
   }
 
   function findTaskCardToOpen() {
@@ -361,7 +435,7 @@
 
       var t = norm(el);
       var tl = t.toLowerCase();
-      if (/semua platform|tugas instagram dijeda|sedang ditinjau|ditolak|dibayar|selesai|tangkapan layar terkirim|tugas saya|bayaran ter|urutkan/.test(tl)) continue;
+      if (/semua platform|tugas instagram dijeda|sedang ditinjau|ditolak|dibayar|selesai|tangkapan layar terkirim|tugas saya|bayaran ter|urutkan|kami memeriksa/.test(tl)) continue;
       if (el.querySelectorAll('button, a').length > 6) continue;
 
       var priceMatch = t.match(/\$\s*(\d+(?:[.,]\d+)?)/);
@@ -442,9 +516,26 @@
     state.currentTaskUrl = '';
     state.hasProofReady = false;
     state.proofUploadTried = 0;
-    state.channelOpenedAt = 0;
+    state.uploadInjectedAt = 0;
     state.uploadStartedAt = 0;
+    state.startClickedAt = 0;
+    state.submitClickedAt = 0;
+    state.urlLookupStartedAt = 0;
+    state.urlClickAttempts = 0;
+    state.channelOpenedAt = 0;
     state.capturedUrlFromHook = '';
+  }
+
+  function tryReturnToTasksFromMyTasks() {
+    var bodyLower = String((document.body && document.body.innerText) || '').toLowerCase();
+    if (bodyLower.indexOf('tugas saya') === -1 || bodyLower.indexOf('semua platform') !== -1) return false;
+    var navBtn = findLargestButtonByRegex(document, /^(tugas|tasks|semua tugas)$/i, /saya|my/);
+    if (navBtn) {
+      log('Kembali dari "Tugas saya" ke daftar Tugas...');
+      realClick(navBtn);
+      return true;
+    }
+    return false;
   }
 
   function tick() {
@@ -455,22 +546,36 @@
       if (modal) {
         var mtl = norm(modal).toLowerCase();
 
-        if (/tangkapan layar terkirim|sedang ditinjau|under review|screenshot sent/.test(mtl)) {
+        // ===== STAGE A: MODAL "Sedang ditinjau" / "Cari tugas serupa" =====
+        if (/tangkapan layar terkirim|sedang ditinjau|kami memeriksa tangkapan layar|under review|screenshot sent/.test(mtl)) {
           if (state.phase !== 'DONE_MODAL') {
             state.phase = 'DONE_MODAL';
-            log('Tangkapan layar MAX terkirim • sedang ditinjau!');
-            if (window.AndroidBridge && window.AndroidBridge.incrementCompleted) window.AndroidBridge.incrementCompleted();
-            if (window.AndroidBridge && window.AndroidBridge.clearProofFile) window.AndroidBridge.clearProofFile();
+            var taskMark = state.currentTaskKey || mtl.slice(0, 80);
+            if (taskMark && state.lastCompletedKey !== taskMark) {
+              state.lastCompletedKey = taskMark;
+              state.skippedKeys[taskMark] = true;
+              if (window.AndroidBridge && window.AndroidBridge.incrementCompleted) {
+                window.AndroidBridge.incrementCompleted();
+              }
+            }
+            if (window.AndroidBridge && window.AndroidBridge.clearProofFile) {
+              window.AndroidBridge.clearProofFile();
+            }
+            log('Tugas MAX terkirim & sedang ditinjau!');
             state.consecutiveErrors = 0;
             resetTaskState();
-            scheduleNext(1800);
+            scheduleNext(1400);
             return;
           }
-          var nextBtn = findButtonByRegex(modal, /tugas berikutnya|next task/i);
-          if (nextBtn) {
-            log('Lanjut ke tugas MAX berikutnya...');
+          var similarBtn = findLargestButtonByRegex(
+            modal,
+            /cari\s+tugas\s+serupa|find\s+similar\s+tasks?|tugas\s+berikutnya|next\s+task/i
+          );
+          if (similarBtn) {
+            log('Menekan "Cari tugas serupa"...');
             state.phase = 'PICK_TASK';
-            realClick(nextBtn);
+            state.filterAttempts = 0;
+            realClick(similarBtn);
             scheduleNext(2000);
             return;
           }
@@ -480,40 +585,63 @@
           return;
         }
 
+        // ===== STAGE B: BUKTI SCREENSHOT SIAP -> UPLOAD & "Kirim untuk ditinjau" =====
         if (state.hasProofReady) {
-          var confirmSendBtn = findButtonByRegex(modal, /^(kirim|kirim tangkapan layar|kirim bukti|unggah|submit|send|konfirmasi)$/i);
-          if (confirmSendBtn && state.proofUploadTried > 0) {
-            log('Menekan tombol Kirim bukti...');
-            realClick(confirmSendBtn);
-            state.phase = 'WAIT_REVIEW';
-            scheduleNext(2500);
-            return;
-          }
-          if (state.proofUploadTried < 2) {
-            state.proofUploadTried++;
-            log('Memasukkan tangkapan layar bukti ke PR.SOCIAL...');
-            var inj = injectProofIntoFileInput(modal);
-            if (inj === 'INJECTED') {
-              state.uploadStartedAt = Date.now();
+          var confirmSendBtn = findLargestButtonByRegex(
+            modal,
+            /kirim\s+untuk\s+ditinjau|submit\s+for\s+review|^(kirim|kirim tangkapan layar|kirim bukti|unggah|submit|send|konfirmasi)$/i,
+            /tambah/i
+          );
+          if (confirmSendBtn) {
+            if (state.submitClickedAt === 0 || Date.now() - state.submitClickedAt > 4000) {
+              state.submitClickedAt = Date.now();
               state.phase = 'WAIT_REVIEW';
-              log('Bukti berhasil disematkan • menunggu unggahan...');
-              scheduleNext(2600);
+              log('Menekan "Kirim untuk ditinjau"...');
+              realClick(confirmSendBtn);
+              scheduleNext(2400);
               return;
             }
-            var addBtn = findButtonByRegex(modal, /tambah tangkapan layar|add screenshot|unggah tangkapan layar/i);
+            diagLog('Menunggu status "Sedang ditinjau"...');
+            scheduleNext(1500);
+            return;
+          }
+
+          var isUploading = /mengunggah|uploading|memproses/i.test(mtl);
+          if (isUploading || (state.uploadInjectedAt > 0 && Date.now() - state.uploadInjectedAt < 6500)) {
+            diagLog('Menunggu unggahan screenshot selesai...');
+            scheduleNext(1500);
+            return;
+          }
+
+          if (state.proofUploadTried < 2) {
+            state.proofUploadTried++;
+            log('Memasukkan bukti screenshot ke PR.SOCIAL (' + state.proofUploadTried + '/2)...');
+            var inj = injectProofIntoFileInput(modal);
+            if (inj === 'INJECTED') {
+              state.uploadInjectedAt = Date.now();
+              state.uploadStartedAt = state.uploadStartedAt || Date.now();
+              state.phase = 'UPLOAD_PROOF';
+              log('Bukti disematkan • menunggu tombol "Kirim untuk ditinjau"...');
+              scheduleNext(2500);
+              return;
+            }
+            var addBtn = findLargestButtonByRegex(
+              modal,
+              /tambah(kan)?\s+tangkapan\s+layar|add\s+screenshot|unggah\s+tangkapan\s+layar/i
+            );
             if (addBtn) {
-              var br = addBtn.getBoundingClientRect();
-              var xr = (br.left + br.width / 2) / window.innerWidth;
-              var yr = (br.top + br.height / 2) / window.innerHeight;
-              state.uploadStartedAt = Date.now();
-              state.phase = 'WAIT_REVIEW';
-              if (window.AndroidBridge && window.AndroidBridge.nativeTapPr) window.AndroidBridge.nativeTapPr(xr, yr);
-              else realClick(addBtn);
+              state.uploadInjectedAt = Date.now();
+              state.uploadStartedAt = state.uploadStartedAt || Date.now();
+              state.phase = 'UPLOAD_PROOF';
+              log('Tap "Tambah tangkapan layar" (' + inj + ')...');
+              nativeTap(addBtn);
               scheduleNext(3000);
               return;
             }
+            diagLog('Tombol upload tidak ditemukan (' + inj + ')...');
           }
-          if (state.uploadStartedAt > 0 && Date.now() - state.uploadStartedAt > 18000) {
+
+          if (state.uploadStartedAt > 0 && Date.now() - state.uploadStartedAt > 26000) {
             log('Unggah bukti terlalu lama • melewati tugas ini.');
             if (window.AndroidBridge && window.AndroidBridge.clearProofFile) window.AndroidBridge.clearProofFile();
             if (state.currentTaskKey) state.skippedKeys[state.currentTaskKey] = true;
@@ -522,13 +650,14 @@
             scheduleNext(1500);
             return;
           }
-          diagLog('Menunggu tombol kirim/input file di modal...');
+          diagLog('Menunggu tombol "Kirim untuk ditinjau"...');
           scheduleNext(1500);
           return;
         }
 
+        // ===== STAGE C: SEDANG PROSES DI TAB MAX (jangan tutup modal!) =====
         if (state.phase === 'WAITING_MAX') {
-          if (Date.now() - state.channelOpenedAt > 42000) {
+          if (state.channelOpenedAt > 0 && Date.now() - state.channelOpenedAt > 52000) {
             log('Waktu tunggu saluran MAX habis • lanjut tugas lain.');
             state.phase = 'PICK_TASK';
             if (state.currentTaskKey) state.skippedKeys[state.currentTaskKey] = true;
@@ -541,46 +670,77 @@
           return;
         }
 
-        var startBtn = findButtonByRegex(modal, /^(mulai|mulai tugas|kerjakan|ambil tugas|start|start task)$/i);
+        // ===== STAGE D: MODAL BELUM DIMULAI -> KLIK "Mulai • $0.0024" =====
+        var startBtn = findLargestButtonByRegex(
+          modal,
+          /^(mulai(\s+tugas)?|kerjakan|ambil\s+tugas|start(\s+task)?)(\s*[•·\-|]\s*\$?\s*[\d.,]+|\s+\$\s*[\d.,]+)?$/i,
+          /batal|cancel|berhenti/i
+        );
+        if (!startBtn && /tautan akan terbuka setelah anda memulai/.test(mtl)) {
+          startBtn = findLargestButtonByRegex(modal, /^(mulai|start)\b/i, /batal|cancel|berhenti/i);
+        }
         if (startBtn && !/sedang dikerjakan|in progress/.test(mtl)) {
-          log('Memulai tugas MAX...');
-          realClick(startBtn);
-          scheduleNext(1800);
+          if (state.startClickedAt === 0 || Date.now() - state.startClickedAt > 4000) {
+            state.startClickedAt = Date.now();
+            log('Menekan tombol Mulai tugas MAX...');
+            realClick(startBtn);
+            scheduleNext(1800);
+            return;
+          }
+          diagLog('Menunggu status "Sedang dikerjakan"...');
+          scheduleNext(1200);
           return;
         }
 
-        if (/sedang dikerjakan|buka saluran dan bergabung|in progress/.test(mtl)) {
+        // ===== STAGE E: MODAL "Sedang dikerjakan" -> BUKA LINK "max.ru/..." =====
+        var isStarted = /sedang dikerjakan|in progress/.test(mtl) ||
+          (!/tautan akan terbuka setelah anda memulai/.test(mtl) && /max\.ru\/|oneme\.ru\//i.test(mtl));
+
+        if (isStarted) {
           var maxUrl = state.capturedUrlFromHook || extractMaxUrl(modal);
           if (maxUrl) {
             state.currentTaskUrl = maxUrl;
             state.capturedUrlFromHook = '';
             state.phase = 'WAITING_MAX';
             state.channelOpenedAt = Date.now();
+            state.urlLookupStartedAt = 0;
+            state.urlClickAttempts = 0;
             log('Membuka link MAX: ' + maxUrl);
-            if (window.AndroidBridge && window.AndroidBridge.openSocialUrl) window.AndroidBridge.openSocialUrl('max', maxUrl, 'join');
+            if (window.AndroidBridge && window.AndroidBridge.openSocialUrl) {
+              window.AndroidBridge.openSocialUrl('max', maxUrl, 'join');
+            }
             scheduleNext(2000);
             return;
           }
-          if (state.channelOpenedAt === 0) {
-            state.channelOpenedAt = Date.now();
-            log('Mencari URL saluran MAX...');
-            clickCopyOrArrowToGetUrl(modal);
-            scheduleNext(1200);
+          if (state.urlClickAttempts === 0) {
+            state.urlClickAttempts = 1;
+            state.urlLookupStartedAt = Date.now();
+            log('Membuka tautan saluran MAX...');
+            clickMaxUrlTarget(modal, false);
+            scheduleNext(2200);
             return;
           }
-          if (Date.now() - state.channelOpenedAt > 5000) {
-            log('URL max.ru tidak ditemukan • melewati tugas.');
+          if (state.urlClickAttempts === 1 && Date.now() - state.urlLookupStartedAt > 3500) {
+            state.urlClickAttempts = 2;
+            log('Tap ulang tautan saluran MAX...');
+            clickMaxUrlTarget(modal, true);
+            scheduleNext(2400);
+            return;
+          }
+          if (state.urlLookupStartedAt > 0 && Date.now() - state.urlLookupStartedAt > 12000) {
+            log('URL max.ru tidak berhasil dibuka • melewati tugas.');
             if (state.currentTaskKey) state.skippedKeys[state.currentTaskKey] = true;
             resetTaskState();
             closeModal(modal);
             scheduleNext(1500);
             return;
           }
-          scheduleNext(900);
+          diagLog('Menunggu tautan max.ru terbuka di tab MAX...');
+          scheduleNext(1000);
           return;
         }
 
-        diagLog('Modal terbuka • menunggu tombol Mulai/detail...');
+        diagLog('Modal terbuka • menunggu tombol Mulai / detail...');
         scheduleNext(1200);
         return;
       }
@@ -621,6 +781,10 @@
       var card = findTaskCardToOpen();
       if (!card) {
         state.consecutiveErrors++;
+        if (state.consecutiveErrors === 4 && tryReturnToTasksFromMyTasks()) {
+          scheduleNext(2200);
+          return;
+        }
         if (state.consecutiveErrors >= 8) {
           log('Tidak ada tugas MAX tersisa saat ini. Berhenti otomatis.');
           if (window.AndroidBridge && window.AndroidBridge.stopBotWithError) {
@@ -636,6 +800,7 @@
 
       state.consecutiveErrors = 0;
       state.currentTaskKey = card.key;
+      state.startClickedAt = 0;
       state.phase = 'PICK_TASK';
       log('Membuka tugas MAX' + (card.price > 0 ? ' ($' + card.price + ')' : '') + '...');
       realClick(card.el);
@@ -668,11 +833,20 @@
       state.consecutiveErrors = 0;
       state.lastDiagLog = 0;
       if (state.phase === 'IDLE') state.phase = 'FILTER';
-      log('Engine PR MAX v1.2.1 aktif • memeriksa halaman...');
+      log('Engine PR MAX v1.2.2 aktif • memeriksa halaman...');
       scheduleNext(600);
     } else {
       state.phase = 'IDLE';
     }
+  };
+
+  // Dipanggil dari Kotlin saat webMax mulai memuat link max.ru agar modal PR tidak ditutup!
+  window.onMaxChannelOpened = function () {
+    if (!state.running) return;
+    state.phase = 'WAITING_MAX';
+    state.channelOpenedAt = Date.now();
+    state.urlLookupStartedAt = 0;
+    state.urlClickAttempts = 0;
   };
 
   window.onSocialFinished = function (success, hasProof) {
@@ -680,9 +854,11 @@
     if (success && hasProof) {
       state.hasProofReady = true;
       state.proofUploadTried = 0;
+      state.uploadInjectedAt = 0;
       state.uploadStartedAt = 0;
+      state.submitClickedAt = 0;
       state.phase = 'UPLOAD_PROOF';
-      log('Kembali ke PR.SOCIAL • siap unggah tangkapan layar...');
+      log('Kembali ke PR.SOCIAL • siap unggah bukti screenshot...');
       scheduleNext(900);
     } else {
       log('Saluran MAX gagal/dilewati • lanjut tugas berikutnya.');

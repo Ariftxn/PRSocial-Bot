@@ -54,7 +54,7 @@ class MainActivity : AppCompatActivity() {
         private const val VIEW_MODE_VIEW = 1
         private const val PR_TASKS_URL = "https://pr.social/tasks"
         private const val MAX_HOME_URL = "https://web.max.ru/"
-        private const val APP_VERSION_LABEL = "v1.2.1-max"
+        private const val APP_VERSION_LABEL = "v1.2.2-max"
         private const val FILE_CHOOSER_REQ = 4401
     }
 
@@ -146,6 +146,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingActionType = "join"
     private var pendingMaxUrl = ""
     private var maxLoaded = false
+    private var maxSessionActive = false
+    private var maxSessionId = 0L
+    private var maxSessionStartedAt = 0L
+    private var maxWatchdogRunnable: Runnable? = null
     private var lastRawStatus = "Siap (Mode MAX + Auto Screenshot)"
     private var lastStatusIsAlert = false
 
@@ -1908,8 +1912,7 @@ class MainActivity : AppCompatActivity() {
         isRunning = true
         activeBotWebTab = 1
         lastStatusIsAlert = false
-        pendingPlatform = ""
-        pendingMaxUrl = ""
+        clearMaxSession()
         awaitingTasksPageStart = true
         tasksNavAttemptCount = 0
         tasksLoadTriggered = false
@@ -1934,6 +1937,18 @@ class MainActivity : AppCompatActivity() {
     private fun cancelPendingTasksCheck() {
         pendingTasksRunnable?.let { handler.removeCallbacks(it) }
         pendingTasksRunnable = null
+    }
+
+    private fun cancelMaxWatchdog() {
+        maxWatchdogRunnable?.let { handler.removeCallbacks(it) }
+        maxWatchdogRunnable = null
+    }
+
+    private fun clearMaxSession() {
+        cancelMaxWatchdog()
+        maxSessionActive = false
+        pendingPlatform = ""
+        pendingMaxUrl = ""
     }
 
     private fun scheduleTasksCheck(token: Int, delayMs: Long) {
@@ -2126,8 +2141,7 @@ class MainActivity : AppCompatActivity() {
         awaitingTasksPageStart = false
         isRunning = false
         isCapturingProof = false
-        pendingPlatform = ""
-        pendingMaxUrl = ""
+        clearMaxSession()
         activeBotWebTab = 1
         clearStoredProof()
         lastRawStatus = reason
@@ -2275,6 +2289,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun captureMaxProofAndReturn() {
         if (!isRunning || isCapturingProof) return
+        cancelMaxWatchdog()
         isCapturingProof = true
         updateLiveStatus("Mengambil tangkapan layar bukti MAX...")
 
@@ -2304,6 +2319,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun returnToPrAfterMax(success: Boolean, hasProof: Boolean) {
+        clearMaxSession()
         activeBotWebTab = 1
         if (isRunning && botViewMode == VIEW_MODE_VIEW) {
             switchTab(1)
@@ -2601,9 +2617,20 @@ class MainActivity : AppCompatActivity() {
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
+                if (url.startsWith("intent:")) {
+                    try {
+                        val parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                        val fb = parsed.getStringExtra("browser_fallback_url")
+                        if (!fb.isNullOrBlank() && (fb.startsWith("http://") || fb.startsWith("https://"))) {
+                            view.loadUrl(fb)
+                        }
+                    } catch (_: Exception) {
+                    }
+                    return true
+                }
                 if (!url.startsWith("http://") && !url.startsWith("https://")) return true
-                if (url.startsWith("intent:") || url.startsWith("max:") || url.startsWith("market:")) return true
-                if (type == "pr" && isRunning && (url.contains("max.ru/") || url.contains("web.max.ru/"))) {
+                if (url.startsWith("max:") || url.startsWith("market:")) return true
+                if (type == "pr" && isRunning && (url.contains("max.ru") || url.contains("oneme.ru"))) {
                     routeToMaxUrl(url)
                     return true
                 }
@@ -2627,10 +2654,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     "max" -> {
                         injectAssetScript(view, "max_bot.js")
-                        if (pendingPlatform == "max" && isRunning) {
-                            pendingPlatform = ""
-                            val actionId = System.currentTimeMillis()
-                            view.evaluateJavascript("if (window.executeMaxAction) window.executeMaxAction('$actionId');", null)
+                        if (isRunning && maxSessionActive) {
+                            val sid = maxSessionId
+                            view.evaluateJavascript("if (window.executeMaxAction) window.executeMaxAction('$sid');", null)
                         }
                     }
                 }
@@ -2642,11 +2668,20 @@ class MainActivity : AppCompatActivity() {
         if (!isRunning) return
         val normalized = url.trim()
         if (normalized.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (maxSessionActive && pendingMaxUrl == normalized && (now - maxSessionStartedAt) < 2500L) {
+            return
+        }
+        cancelMaxWatchdog()
+        maxSessionActive = true
+        maxSessionId = now
+        maxSessionStartedAt = now
         pendingPlatform = "max"
         pendingActionType = "join"
         pendingMaxUrl = normalized
         maxLoaded = true
         activeBotWebTab = 2
+        webPrSocial.evaluateJavascript("if (window.onMaxChannelOpened) window.onMaxChannelOpened();", null)
         if (botViewMode == VIEW_MODE_VIEW) {
             switchTab(2)
         } else {
@@ -2654,6 +2689,15 @@ class MainActivity : AppCompatActivity() {
         }
         updateLiveStatus("Membuka saluran MAX...")
         webMax.loadUrl(normalized)
+        val watchdog = Runnable {
+            if (isRunning && maxSessionActive && maxSessionId == now) {
+                updateLiveStatus("Waktu proses di MAX habis • kembali ke PR...")
+                recordActivity("Timeout saluran MAX (48 dtk) • dilewati", "warn")
+                returnToPrAfterMax(success = false, hasProof = false)
+            }
+        }
+        maxWatchdogRunnable = watchdog
+        handler.postDelayed(watchdog, 48000L)
     }
 
     inner class BotJsBridge {
@@ -2742,6 +2786,26 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed({
                     try {
                         webPrSocial.dispatchTouchEvent(evUp)
+                    } finally {
+                        evDown.recycle()
+                        evUp.recycle()
+                    }
+                }, 45L)
+            }
+        }
+
+        @JavascriptInterface fun nativeTapMax(xRatio: Float, yRatio: Float) {
+            runOnUiThread {
+                if (!isRunning || !maxSessionActive) return@runOnUiThread
+                val x = (webMax.width * xRatio.coerceIn(0.05f, 0.95f))
+                val y = (webMax.height * yRatio.coerceIn(0.05f, 0.95f))
+                val downTime = SystemClock.uptimeMillis()
+                val evDown = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+                val evUp = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+                webMax.dispatchTouchEvent(evDown)
+                handler.postDelayed({
+                    try {
+                        webMax.dispatchTouchEvent(evUp)
                     } finally {
                         evDown.recycle()
                         evUp.recycle()
