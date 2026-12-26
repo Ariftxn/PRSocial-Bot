@@ -1,60 +1,60 @@
-(function () {
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(function() {
+  if (window.__prsocialIgActionLoaded) return;
+  window.__prsocialIgActionLoaded = true;
 
-    function isVisible(el) {
-        if (!el) return false;
-        const s = window.getComputedStyle(el);
-        if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-    }
+  function textOf(el) {
+    return (el && (el.innerText || el.textContent) || "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
 
-    function smartClick(el) {
-        if (!el) return;
-        el.scrollIntoView({ block: 'center', behavior: 'instant' });
-        const opts = { bubbles: true, cancelable: true, view: window };
-        el.dispatchEvent(new PointerEvent('pointerdown', opts));
-        el.dispatchEvent(new MouseEvent('mousedown', opts));
-        el.dispatchEvent(new PointerEvent('pointerup', opts));
-        el.dispatchEvent(new MouseEvent('mouseup', opts));
-        el.click();
-    }
+  function finish(ok) {
+    try {
+      if (window.AndroidBridge && AndroidBridge.onSocialActionDone) {
+        AndroidBridge.onSocialActionDone(!!ok);
+      }
+    } catch (_) {}
+  }
 
-    window.executeInstagramAction = async function (actionType) {
-        for (let i = 0; i < 16; i++) {
-            await sleep(900);
-            const url = window.location.href;
-            const isPost = /\/(p|reel|tv)\//i.test(url) || actionType === 'like';
+  window.executeInstagramAction = function(actionType) {
+    const mode = String(actionType || "follow").toLowerCase();
+    let attempts = 0;
 
-            if (isPost) {
-                const unlikeSvg = document.querySelector('svg[aria-label="Unlike"], svg[aria-label="Batal Suka"]');
-                if (unlikeSvg && isVisible(unlikeSvg)) {
-                    AndroidBridge.onSocialActionDone(true);
-                    return;
-                }
-                const likeSvg = document.querySelector('svg[aria-label="Like"], svg[aria-label="Suka"]');
-                if (likeSvg && isVisible(likeSvg)) {
-                    smartClick(likeSvg.closest('button, [role="button"]') || likeSvg);
-                    await sleep(1600);
-                    AndroidBridge.onSocialActionDone(true);
-                    return;
-                }
-            } else {
-                const nodes = Array.from(document.querySelectorAll('button, div[role="button"], span[role="button"]'));
-                const already = nodes.find((el) => isVisible(el) && /^(Following|Requested|Mengikuti|Diminta)$/i.test((el.innerText || '').trim()));
-                if (already) {
-                    AndroidBridge.onSocialActionDone(true);
-                    return;
-                }
-                const followBtn = nodes.find((el) => isVisible(el) && /^(Follow|Ikuti)$/i.test((el.innerText || '').trim()));
-                if (followBtn) {
-                    smartClick(followBtn);
-                    await sleep(1800);
-                    AndroidBridge.onSocialActionDone(true);
-                    return;
-                }
+    const timer = setInterval(() => {
+      attempts++;
+      const buttons = Array.from(document.querySelectorAll("button, div[role='button']"));
+      const target = buttons.find(el => {
+        const t = textOf(el);
+        if (mode === "like") return t === "like" || t === "suka";
+        return t === "follow" || t === "ikuti" || t === "follow back" || t === "ikuti balik";
+      });
+
+      if (target) {
+        target.click();
+        clearInterval(timer);
+        setTimeout(() => {
+          try {
+            if (window.AndroidBridge && AndroidBridge.incrementCompleted) {
+              AndroidBridge.incrementCompleted();
             }
-        }
-        AndroidBridge.onSocialActionDone(false);
-    };
+          } catch (_) {}
+          finish(true);
+        }, 2400);
+        return;
+      }
+
+      const already = buttons.some(el => {
+        const t = textOf(el);
+        return t === "following" || t === "mengikuti" || t === "requested" || t === "diminta";
+      });
+      if (already) {
+        clearInterval(timer);
+        finish(true);
+        return;
+      }
+
+      if (attempts >= 8) {
+        clearInterval(timer);
+        finish(false);
+      }
+    }, 1100);
+  };
 })();
