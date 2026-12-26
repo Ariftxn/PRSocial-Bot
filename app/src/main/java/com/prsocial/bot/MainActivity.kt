@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
         private const val VIEW_MODE_HOME = 0
         private const val VIEW_MODE_VIEW = 1
         private const val PR_TASKS_URL = "https://pr.social/tasks"
-        private const val APP_VERSION_LABEL = "v1.1.6-ig"
+        private const val APP_VERSION_LABEL = "v1.1.7-ig"
     }
 
     private data class ActivityEntry(val time: String, val message: String, val type: String)

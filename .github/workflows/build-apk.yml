@@ -24,6 +24,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
       - name: Decode Keystore (optional from Secrets)
         env:
@@ -42,9 +44,9 @@ jobs:
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --rerun-tasks --stacktrace
           else
-            gradle assembleRelease --no-daemon
+            gradle assembleRelease --no-daemon --rerun-tasks --stacktrace
           fi
 
       - name: Rename APK Artifact
