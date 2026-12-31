@@ -47,9 +47,9 @@ jobs:
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon --rerun-tasks --stacktrace
+            ./gradlew assembleRelease --no-daemon --rerun-tasks --stacktrace --rerun-tasks --stacktrace
           else
-            gradle assembleRelease --no-daemon --rerun-tasks --stacktrace
+            gradle assembleRelease --no-daemon --rerun-tasks --stacktrace --rerun-tasks --stacktrace
           fi
 
       - name: Rename APK Artifact

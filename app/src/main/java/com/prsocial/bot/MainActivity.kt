@@ -3105,4 +3105,37 @@ class MainActivity : AppCompatActivity() {
             canvas.drawPath(sp, paint)
         }
     }
+
+    private var lastIgUrl: String = ""
+    private var lastIgLoadMs: Long = 0L
+
+    private fun normalizeInstagramUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "about:blank") return null
+        if (trimmed.startsWith("intent://")) {
+            val fallbackMatch = Regex("S\\.browser_fallback_url=([^;]+)").find(trimmed)
+            if (fallbackMatch != null) {
+                return java.net.URLDecoder.decode(fallbackMatch.groupValues[1], "UTF-8")
+            }
+            val pathPart = trimmed.removePrefix("intent://").substringBefore("#Intent;")
+            return "https://$pathPart"
+        }
+        if (trimmed.startsWith("instagram://")) {
+            val clean = trimmed.removePrefix("instagram://").trimStart('/')
+            return if (clean.isBlank()) "https://www.instagram.com/" else "https://www.instagram.com/$clean"
+        }
+        return trimmed
+    }
+
+    private fun openInstagramInApp(target: WebView, rawUrl: String): Boolean {
+        val url = normalizeInstagramUrl(rawUrl) ?: return true
+        val now = System.currentTimeMillis()
+        if (url == lastIgUrl && (now - lastIgLoadMs) < 1500L) {
+            return true
+        }
+        lastIgUrl = url
+        lastIgLoadMs = now
+        target.loadUrl(url)
+        return true
+    }
 }
